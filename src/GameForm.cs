@@ -64,8 +64,8 @@ namespace Qingxi
         bool menu = true, paused, guide, muted, dragging, dragMoved, appendSelection, attackCursor, mouseInClient;
         CommandTab commandTab;
         PointF mouse = new PointF(-50, -50), dragStart;
-        PointF camera, grabPoint, renderOrigin, lastEdge;
-        float viewTime, renderScale, simulationDebt, edgeHeld, motionBlend;
+        PointF camera, grabPoint, renderOrigin;
+        float viewTime, renderScale, simulationDebt, motionBlend;
         int activeSquad = -1, lastRecall = -1;
         long lastRecallTime;
         long lastTick;
@@ -214,14 +214,11 @@ namespace Qingxi
         void PanByMouse(float dt)
         {
             if (!mouseInClient) return;
-            const float band = 25;
             float x = 0, y = 0;
             if (Map.Contains(mouse))
             {
-                if (mouse.X <= Map.Left + band) x = -(Map.Left + band - mouse.X) / band;
-                else if (mouse.X >= Map.Right - band) x = (mouse.X - Map.Right + band) / band;
-                if (mouse.Y <= Map.Top + band) y = -(Map.Top + band - mouse.Y) / band;
-                else if (mouse.Y >= Map.Bottom - band) y = (mouse.Y - Map.Bottom + band) / band;
+                x = MousePanAxis(mouse.X, Map.Left, Map.Right);
+                y = MousePanAxis(mouse.Y, Map.Top, Map.Bottom);
             }
             float scale = ViewScale;
             PointF offset = ViewOffset;
@@ -231,13 +228,18 @@ namespace Qingxi
             else if (px >= ClientSize.Width - windowBand) x = 1;
             if (py < windowBand) y = -1;
             else if (py >= ClientSize.Height - windowBand) y = 1;
-            if (Math.Sign(lastEdge.X) != Math.Sign(x) || Math.Sign(lastEdge.Y) != Math.Sign(y)) edgeHeld = 0;
-            lastEdge = new PointF(x, y);
-            if (lastEdge.IsEmpty) return;
-            edgeHeld += dt;
-            if (edgeHeld < .09f) return;
-            float speed = dt * (x != 0 && y != 0 ? 472 : 667);
+            if (x == 0 && y == 0) return;
+            float speed = dt * 667 / Math.Max(1, (float)Math.Sqrt(x * x + y * y));
             MoveCamera(camera.X + speed * x, camera.Y + speed * y);
+        }
+
+        static float MousePanAxis(float value, float start, float end)
+        {
+            const float deadZone = .7f;
+            float half = (end - start) / 2;
+            float offset = (value - start) / half - 1;
+            float beyond = Math.Abs(offset) - deadZone;
+            return beyond > 0 ? Math.Sign(offset) * beyond / (1 - deadZone) : 0;
         }
 
         void PanFromOverview(PointF p)
@@ -255,7 +257,6 @@ namespace Qingxi
         {
             arrows.Clear();
             pan = Pan.None;
-            lastEdge = PointF.Empty; edgeHeld = 0;
             mouse = new PointF(-50, -50);
             mouseInClient = false;
             Capture = false;
@@ -441,7 +442,7 @@ namespace Qingxi
                 Label(backdrop, "青溪守夜", 89, 17, 28, Art.Paper, true, true);
                 Label(backdrop, "青溪村  /  村庄防守", 90, 53, 12, Art.Muted);
                 Label(backdrop, "左键框选   ·   右键下令   ·   A 全选战士   ·   G 进攻移动   ·   F1 指南   ·   F2 剧情", 25, 878, 13, Art.Muted);
-                Label(backdrop, "按住右键拖地图  ·  鼠标贴边滚动  ·  Ctrl + 数字编队  ·  数字选中", 741, 878, 13, Art.Muted);
+                Label(backdrop, "鼠标离开战场中央即移图  ·  Ctrl + 数字编队  ·  数字选中", 741, 878, 13, Art.Muted);
             });
             DrawRaster(g, boardPixels, screen, Point.Empty);
             string resources = string.Join(",", battle.Bank) + ":" + battle.Population + ":" + battle.ReservedPopulation;
@@ -1425,7 +1426,7 @@ namespace Qingxi
         {
             base.OnMouseLeave(e);
             mouseInClient = false;
-            if (!dragging && pan == Pan.None) { mouse = new PointF(-50, -50); edgeHeld = 0; lastEdge = PointF.Empty; }
+            if (!dragging && pan == Pan.None) mouse = new PointF(-50, -50);
             if (!BattleFlowing || !runTimer) Invalidate();
         }
 
