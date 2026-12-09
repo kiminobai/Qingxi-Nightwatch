@@ -84,8 +84,18 @@ namespace Qingxi
         const int ByteLimit = 4 * 1024 * 1024;
         public const int SlotCount = 4;
         readonly string directory;
+#if MACOS
+        readonly DataContractSerializer serializer = new DataContractSerializer(typeof(CampaignSave),
+            new DataContractSerializerSettings
+            {
+                KnownTypes = new[] { typeof(Unit), typeof(Building), typeof(Deposit), typeof(Equipment) },
+                MaxItemsInObjectGraph = 120000,
+                PreserveObjectReferences = true
+            });
+#else
         readonly DataContractSerializer serializer = new DataContractSerializer(typeof(CampaignSave),
             new[] { typeof(Unit), typeof(Building), typeof(Deposit), typeof(Equipment) }, 120000, false, true, null);
+#endif
 
         public SaveStore(string directory)
         {

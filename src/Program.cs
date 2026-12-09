@@ -15,15 +15,19 @@ namespace Qingxi
     // composition without looking like a photograph. No text, no logos, no watermark, no interface.
     static class Program
     {
+#if !MACOS
         [DllImport("user32.dll")]
         static extern bool SetProcessDPIAware();
+#endif
 
         [STAThread]
         static void Main(string[] args)
         {
+#if !MACOS
             SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+#endif
 #if QA
             if (args.Length == 2 && args[0] == "--render")
             {

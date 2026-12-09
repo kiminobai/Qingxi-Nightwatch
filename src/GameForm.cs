@@ -37,9 +37,14 @@ namespace Qingxi
         int terrainStage;
         readonly Bitmap cover;
         readonly MapSprites sprites = new MapSprites();
+#if !MACOS
         readonly Icon windowIcon;
+#endif
         readonly bool runTimer;
         readonly Timer timer = new Timer { Interval = 8 };
+#if MACOS
+        protected override Timer FrameTimer => timer;
+#endif
         readonly Stopwatch watch = Stopwatch.StartNew();
         readonly Dictionary<string, Font> fonts = new Dictionary<string, Font>();
         readonly List<Unit> selected = new List<Unit>();
@@ -76,11 +81,19 @@ namespace Qingxi
         {
             Text = "青溪守夜";
             this.runTimer = runTimer;
-            saves = new SaveStore(saveDirectory ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "存档"));
+#if MACOS
+            string dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "Library", "Application Support", "Qingxi Nightwatch");
+#else
+            string dataDirectory = AppDomain.CurrentDomain.BaseDirectory;
+#endif
+            saves = new SaveStore(saveDirectory ?? Path.Combine(dataDirectory, "存档"));
             RefreshSlots();
             RefreshStageProgress();
+#if !MACOS
             windowIcon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             if (windowIcon != null) Icon = windowIcon;
+#endif
             BackColor = Art.Ink;
             StartPosition = FormStartPosition.CenterScreen;
             var area = Screen.PrimaryScreen.WorkingArea;
@@ -113,7 +126,9 @@ namespace Qingxi
                 tones.Dispose();
             }
             base.Dispose(disposing);
+#if !MACOS
             if (disposing && windowIcon != null) windowIcon.Dispose();
+#endif
         }
 
         protected override void OnShown(EventArgs e)
@@ -221,7 +236,9 @@ namespace Qingxi
             if (BattleFlowing && !dragging && pan == Pan.None)
             {
                 PanByArrows(dt * 485);
+#if !MACOS
                 PanByMouse(dt);
+#endif
             }
             selected.RemoveAll(u => !u.Active);
             if (activeSquad >= 0 && squads[activeSquad] != null)
@@ -456,7 +473,11 @@ namespace Qingxi
             Label(g, "接应倒下的战友，让他们康复归队。", 82, 478, 19, Art.Paper);
             DrawTitleActions(g);
             Art.Line(g, Art.A(99, Art.Paper), 1, 80, 809, 1360, 809);
+#if MACOS
+            Label(g, "单指点按选择或下令   /   按住拖动框选", 80, 830, 13, Art.Paper);
+#else
             Label(g, "鼠标左键选择或框选   /   右键下令", 80, 830, 13, Art.Paper);
+#endif
             string hint = (HasSlotFiles ? "ENTER  继续所选档位" : "ENTER  开始") + "   ·   L  关卡选择   ·   F1  指南";
             Label(g, hint, 1360 - Measure(g, hint, 13), 830, 13, Art.Paper);
         }
@@ -487,8 +508,13 @@ namespace Qingxi
                 Brand(backdrop, 26, 17, 51);
                 Label(backdrop, "青溪守夜", 89, 17, 28, Art.Paper, true, true);
                 Label(backdrop, "青溪村  /  村庄防守", 90, 53, 12, Art.Muted);
+#if MACOS
+                Label(backdrop, "点己方单位选择   ·   点空地移动   ·   点敌人攻击   ·   点资源采集", 25, 878, 13, Art.Muted);
+                Label(backdrop, "按住拖动框选  ·  双指滑动移图  ·  ⌘ + 数字编队  ·  F1 指南", 741, 878, 13, Art.Muted);
+#else
                 Label(backdrop, "左键框选   ·   右键下令   ·   A 全选战士   ·   G 进攻移动   ·   S 守位   ·   F1 指南", 25, 878, 13, Art.Muted);
                 Label(backdrop, "鼠标离开战场中央即移图  ·  Ctrl + 数字编队  ·  数字选中", 741, 878, 13, Art.Muted);
+#endif
             });
             DrawRaster(g, boardPixels, screen, Point.Empty);
             string resources = string.Join(",", battle.Bank) + ":" + battle.Population + ":" + battle.ReservedPopulation + ":" + battle.StorageLimit + ":" + battle.PopulationLimit;
@@ -1499,7 +1525,11 @@ namespace Qingxi
             Art.Rect(g, Art.A(218, Art.Ink), 0, 0, ViewWidth, ViewHeight);
             Art.Plaque(g, 420, 158, 600, 572, Art.Panel, Art.C(0x6f765e));
             Label(g, "操作指南", 461, 188, 33, Art.Paper, true, true);
+#if MACOS
+            Label(g, "单指点己方单位选择；选中后点空地、敌人或资源下令。", 463, 242, 14, Art.Muted);
+#else
             Label(g, "守住各关的议事堂，击退每一波敌军。", 463, 242, 16, Art.Muted);
+#endif
             GuideRow(g, 276, "farm", "资源生产", "右键枯林或空谷地补种。工坊解锁自动派工，工业解锁均衡。");
             GuideRow(g, 329, "tower", "建造与部署", "完工后点队列项，再左键放置。仓库扩充库存，民居增加人口。");
             GuideRow(g, 382, "flag", "兵营训练与集结", "点击兵种排队，Shift 批量，右键队列取消。右键战场或雷达设置集结点。");
@@ -1530,6 +1560,15 @@ namespace Qingxi
             UpdateCursor();
             if (pan == Pan.Grab || pan == Pan.Overview || !BattleFlowing || !runTimer) Invalidate();
         }
+
+#if MACOS
+        protected override void OnScroll(Point location, float deltaX, float deltaY)
+        {
+            if (!BattleFlowing || dragging || pan != Pan.None || !Map.Contains(ToView(location))) return;
+            MoveCamera(camera.X - deltaX / ViewScale, camera.Y + deltaY / ViewScale);
+            Invalidate();
+        }
+#endif
 
         void TrackMouse(Point location)
         {
@@ -1772,6 +1811,15 @@ namespace Qingxi
                 return;
             }
             if (e.Button != MouseButtons.Left || !dragging) return;
+#if MACOS
+            if (Battle.Distance(mouse, dragStart) > 6) dragMoved = true;
+            if (!dragMoved && BattleFlowing && TryPrimaryOrder())
+            {
+                Capture = false;
+                Invalidate();
+                return;
+            }
+#endif
             if (!appendSelection) ClearSelection();
             activeSquad = -1;
             if (dragMoved)
@@ -1805,6 +1853,23 @@ namespace Qingxi
             Capture = false;
             Invalidate();
         }
+
+#if MACOS
+        bool TryPrimaryOrder()
+        {
+            if (selected.Count == 0 || !Map.Contains(mouse)) return false;
+
+            object target = HitTarget(World(mouse));
+            var enemy = target as Unit;
+            var producer = target as Building;
+            bool resource = target is Deposit || (producer != null && producer.Ready && Battle.IsProducer(producer.Type));
+            bool canGather = resource && selected.Exists(u => u.Active && u.Role == Role.Worker && u.Passenger == null);
+            if (target != null && !(enemy != null && enemy.Enemy && enemy.Active) && !canGather) return false;
+
+            IssueBattlefieldOrder(mouse);
+            return true;
+        }
+#endif
 
         void IssueBattlefieldOrder(PointF position)
         {

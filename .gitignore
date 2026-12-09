@@ -1,3 +1,6 @@
 # Local save data and build outputs
 /存档/
 /*.exe
+/dist/
+/mac/bin/
+/mac/obj/
