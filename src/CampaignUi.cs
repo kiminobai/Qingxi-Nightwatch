@@ -26,6 +26,15 @@ namespace Qingxi
                 new[] { "先头部队被击退后，岩壁另一侧响起两处号角。敌军要在天亮前作最后一次合击。", "守住两条谷道的交叉口，保留一队机动兵。岩脊后方的敌军需要绕过山口。", "补齐守军，守到最后一波结束。渡口和青溪村就能重新通商。" }
             }
         };
+        static string[] SkirmishBriefing(Battlefield field)
+        {
+            int warehouseLane = field.Skirmish.WarehouseLane;
+            return new[] {
+                "敌军兵营会持续补兵，并分批沿" + field.PassName(0) + "和" + field.PassName(1) + "发起反攻。",
+                "走" + field.PassName(warehouseLane) + "攻破敌军仓库可削弱补给。走" + field.PassName(1 - warehouseLane) + "拆掉兵营可切断增援。",
+                "选中部队，右键敌军建筑发起进攻。攻破敌军指挥所获胜，己方议事堂失守则战败。"
+            };
+        }
         static readonly RectangleF StoryContinue = new RectangleF(472, 616, 496, 47);
         static readonly RectangleF EraBox = new RectangleF(1150, 325, 246, 61);
         ConstructionOrder placement;
@@ -54,10 +63,14 @@ namespace Qingxi
             Art.Plaque(g, 411, 202, 618, 498, Art.Panel, Art.C(0x6f765e));
             int chapter = battle.Chapter;
             int stage = battle.StageIndex;
-            string title = stage == 0 ? ChapterTitles[chapter] : OutpostTitles[stage - 1][chapter];
-            string[] lines = stage == 0 ? ChapterLines[chapter] : OutpostLines[stage - 1][chapter];
+            string title = battle.IsSkirmish ? battle.Field.Name : stage == 0 ? ChapterTitles[chapter] : OutpostTitles[stage - 1][chapter];
+            string[] lines = battle.Arena != null ? new[] {
+                "你率领" + battle.ArenaFactionName(0) + "进入战场。各阵营分别训练部队，同队阵营并肩作战。",
+                "滚轮缩放战场，雷达上的彩色圆环标出各方指挥所。夺取通道可以保护补给线。",
+                "攻破所有敌方指挥所即可获胜。你所在队伍的指挥所全部失守后战败。"
+            } : battle.IsSkirmish ? SkirmishBriefing(battle.Field) : stage == 0 ? ChapterLines[chapter] : OutpostLines[stage - 1][chapter];
             Art.Icon(g, "flag", 465, 250, 32, Art.Amber);
-            Label(g, "第 " + (stage + 1) + " 关 · " + battle.Field.Name, 513, 252, 15, Art.Amber, true);
+            Label(g, battle.IsSkirmish ? "攻防对抗" : "第 " + (stage + 1) + " 关 · " + battle.Field.Name, 513, 252, 15, Art.Amber, true);
             Label(g, title, 465, 302, 39, Art.Paper, true, true);
             Art.Line(g, Art.Edge, 1, 466, 369, 974, 369);
             for (int i = 0; i < lines.Length; i++)

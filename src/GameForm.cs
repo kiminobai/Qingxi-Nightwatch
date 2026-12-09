@@ -25,16 +25,16 @@ namespace Qingxi
         static readonly string[] ResourceIcons = { "wood", "stone", "food" };
         static readonly Color[] ResourceColors = { Art.C(0xe0af78), Art.C(0xb8c4c4), Art.C(0xe8cd83) };
         static readonly BuildingType[] Plans = { BuildingType.Tower, BuildingType.Wall, BuildingType.Barracks, BuildingType.Clinic, BuildingType.Farm, BuildingType.Grove, BuildingType.Quarry, BuildingType.Pulse, BuildingType.Warehouse, BuildingType.House };
-        static readonly Role[] Recruits = { Role.Worker, Role.Guard, Role.Archer, Role.Medic, Role.Pikeman, Role.Crossbowman };
-        static readonly string[] RecruitKeys = { "Q", "E", "F", "H", "U", "I" };
-        static readonly Tech[] Technologies = { Tech.Cultivation, Tech.Ironwork, Tech.Medicine };
-        static readonly string[] TechDetails = { "农田与林场成熟更快、产量更高", "所有战斗兵种的基础伤害提升", "扩大自动救援范围，医庐疗程缩至 5 秒" };
-        static readonly string[] TechIcons = { "farm", "swords", "medic" };
+        static readonly Role[] Recruits = { Role.Worker, Role.Guard, Role.Archer, Role.Medic, Role.Pikeman, Role.Crossbowman, Role.Engineer };
+        static readonly string[] RecruitKeys = { "Q", "E", "F", "H", "U", "I", "K" };
+        static readonly Tech[] Technologies = { Tech.Cultivation, Tech.Ironwork, Tech.Medicine, Tech.Engineering };
+        static readonly string[] TechDetails = { "农田与林场成熟更快、产量更高", "所有战斗兵种的基础伤害提升", "扩大自动救援范围，医庐疗程缩至 5 秒", "待命或随队时自动维修，提高修理量" };
+        static readonly string[] TechIcons = { "farm", "swords", "medic", "repair" };
         static readonly string[] TabNames = { "建造", "招募", "科技 T" };
         enum CommandTab { Build, Recruit, Research }
 
         Bitmap terrain = Art.Terrain(Battlefield.Stages[0]);
-        int terrainStage;
+        Battlefield terrainField = Battlefield.Stages[0];
         readonly Bitmap cover;
         readonly MapSprites sprites = new MapSprites();
 #if !MACOS
@@ -72,6 +72,10 @@ namespace Qingxi
         CommandTab commandTab;
         PointF mouse = new PointF(-50, -50), dragStart;
         PointF camera, grabPoint, renderOrigin;
+        const float MaximumZoom = 1.8f;
+        float zoom = 1;
+        float CameraWidth { get { return MapWidth / zoom; } }
+        float CameraHeight { get { return MapHeight / zoom; } }
         float viewTime, renderScale, simulationDebt, motionBlend;
         int activeSquad = -1, lastRecall = -1;
         long lastRecallTime;
@@ -115,6 +119,7 @@ namespace Qingxi
             if (disposing)
             {
                 timer.Dispose();
+                CloseArenaSetup();
                 terrain.Dispose(); if (cover != null) cover.Dispose();
                 if (terrainPixels != null) terrainPixels.Dispose();
                 if (mapPixels != null) mapPixels.Dispose();
@@ -137,9 +142,9 @@ namespace Qingxi
             if (runTimer) timer.Start();
         }
 
-        void ResetBattle(int stage)
+        void ResetBattle(int stage, ArenaSettings settings = null)
         {
-            battle = new Battle(stage);
+            battle = new Battle(stage, settings: settings);
             campaignId = Guid.NewGuid();
             Array.Clear(squads, 0, squads.Length);
             Array.Clear(squadAssignedAt, 0, squadAssignedAt.Length);
@@ -149,7 +154,7 @@ namespace Qingxi
 
         void AdvanceCampaign()
         {
-            if (!battle.HasNextStage) { StartCampaign(); return; }
+            if (!battle.HasNextStage) { if (battle.IsSkirmish) RestartCurrentStage(); else StartStage(0); return; }
             battle = new Battle(battle.StageIndex + 1, battle);
             for (int i = 0; i < squads.Length; i++)
             {
@@ -174,8 +179,9 @@ namespace Qingxi
             commandTab = CommandTab.Build;
             focusedBarracks = focusedClinic = null;
             trainingQueueType = BuildingType.Barracks;
+            zoom = battle.Arena == null ? 1 : .85f;
             camera = PointF.Empty;
-            if (battle.StageIndex > 0) MoveCamera(battle.Hall.Pos.X - MapWidth / 2, battle.Hall.Pos.Y - MapHeight / 2);
+            if (battle.StageIndex > 0) CenterCamera(battle.Hall.Pos);
             simulationDebt = 0; motionBlend = 1; lastRecall = -1; ClearPan();
             ClearSelection();
             Invalidate();
@@ -183,11 +189,11 @@ namespace Qingxi
 
         void UpdateTerrain()
         {
-            if (terrainStage == battle.StageIndex) return;
+            if (terrainField == battle.Field) return;
             Bitmap next = Art.Terrain(battle.Field);
             terrain.Dispose();
             terrain = next;
-            terrainStage = battle.StageIndex;
+            terrainField = battle.Field;
             if (terrainPixels != null) terrainPixels.Dispose();
             if (mapPixels != null) mapPixels.Dispose();
             terrainPixels = mapPixels = null;
@@ -241,6 +247,7 @@ namespace Qingxi
 #endif
             }
             selected.RemoveAll(u => !u.Active);
+            if (battle.PlayerEliminated) placement = null;
             if (activeSquad >= 0 && squads[activeSquad] != null)
                 foreach (Unit member in squads[activeSquad])
                     if (member.Active && !selected.Contains(member)) selected.Add(member);
@@ -256,12 +263,37 @@ namespace Qingxi
         float ViewScale { get { return Math.Min(ClientSize.Width / (float)ViewWidth, ClientSize.Height / (float)ViewHeight); } }
         PointF ViewOffset { get { return new PointF((ClientSize.Width - ViewWidth * ViewScale) / 2, (ClientSize.Height - ViewHeight * ViewScale) / 2); } }
         PointF ToView(Point p) { return new PointF((p.X - ViewOffset.X) / ViewScale, (p.Y - ViewOffset.Y) / ViewScale); }
-        PointF World(PointF p) { return new PointF(p.X - MapX + camera.X, p.Y - MapY + camera.Y); }
-        PointF ScreenPoint(PointF p) { return new PointF(p.X + MapX - camera.X, p.Y + MapY - camera.Y); }
+        PointF World(PointF p) { return new PointF(camera.X + (p.X - MapX) / zoom, camera.Y + (p.Y - MapY) / zoom); }
+        PointF ScreenPoint(PointF p) { return new PointF(MapX + (p.X - camera.X) * zoom, MapY + (p.Y - camera.Y) * zoom); }
 
         void MoveCamera(float x, float y)
         {
-            camera = new PointF(Math.Max(0, Math.Min(Battle.Width - MapWidth, x)), Math.Max(0, Math.Min(Battle.Height - MapHeight, y)));
+            camera = new PointF(Math.Max(0, Math.Min(battle.Field.Width - CameraWidth, x)),
+                Math.Max(0, Math.Min(battle.Field.Height - CameraHeight, y)));
+        }
+
+        void CenterCamera(PointF point)
+        {
+            MoveCamera(point.X - CameraWidth / 2, point.Y - CameraHeight / 2);
+        }
+
+        float ClampZoom(float value)
+        {
+            float minimum = Math.Max(MapWidth / (float)battle.Field.Width, MapHeight / (float)battle.Field.Height);
+            return Math.Max(minimum, Math.Min(MaximumZoom, value));
+        }
+
+        void ZoomMap(Point location, float steps)
+        {
+            if (!BattleFlowing || dragging || pan != Pan.None || steps == 0) return;
+            PointF pointer = ToView(location);
+            if (!Map.Contains(pointer)) return;
+            float next = ClampZoom((float)(zoom * Math.Pow(1.17, steps)));
+            if (next == zoom) return;
+            PointF anchor = World(pointer);
+            zoom = next;
+            MoveCamera(anchor.X - (pointer.X - MapX) / zoom, anchor.Y - (pointer.Y - MapY) / zoom);
+            Invalidate();
         }
 
         void PanByArrows(float speed)
@@ -269,7 +301,7 @@ namespace Qingxi
             int x = (arrows.Contains(Keys.Right) ? 1 : 0) - (arrows.Contains(Keys.Left) ? 1 : 0);
             int y = (arrows.Contains(Keys.Down) ? 1 : 0) - (arrows.Contains(Keys.Up) ? 1 : 0);
             if (x != 0 && y != 0) speed *= .7071f;
-            if (x != 0 || y != 0) MoveCamera(camera.X + x * speed, camera.Y + y * speed);
+            if (x != 0 || y != 0) MoveCamera(camera.X + x * speed / zoom, camera.Y + y * speed / zoom);
         }
 
         void PanByMouse(float dt)
@@ -291,7 +323,7 @@ namespace Qingxi
             else if (py >= ClientSize.Height - windowBand) y = 1;
             if (x == 0 && y == 0) return;
             float speed = dt * 667 / Math.Max(1, (float)Math.Sqrt(x * x + y * y));
-            MoveCamera(camera.X + speed * x, camera.Y + speed * y);
+            MoveCamera(camera.X + speed * x / zoom, camera.Y + speed * y / zoom);
         }
 
         static float MousePanAxis(float value, float start, float end)
@@ -305,13 +337,12 @@ namespace Qingxi
 
         void PanFromOverview(PointF p)
         {
-            PointF world = OverviewWorld(p);
-            MoveCamera(world.X - MapWidth / 2f, world.Y - MapHeight / 2f);
+            CenterCamera(OverviewWorld(p));
         }
 
-        static PointF OverviewWorld(PointF p)
+        PointF OverviewWorld(PointF p)
         {
-            return new PointF((p.X - Minimap.X) / Minimap.Width * Battle.Width, (p.Y - Minimap.Y) / Minimap.Height * Battle.Height);
+            return new PointF((p.X - Minimap.X) / Minimap.Width * battle.Field.Width, (p.Y - Minimap.Y) / Minimap.Height * battle.Field.Height);
         }
 
         void ClearPan()
@@ -509,10 +540,10 @@ namespace Qingxi
                 Label(backdrop, "青溪守夜", 89, 17, 28, Art.Paper, true, true);
                 Label(backdrop, "青溪村  /  村庄防守", 90, 53, 12, Art.Muted);
 #if MACOS
-                Label(backdrop, "点己方单位选择   ·   点空地移动   ·   点敌人攻击   ·   点资源采集", 25, 878, 13, Art.Muted);
+                Label(backdrop, "点己方单位选择   ·   点空地、敌人或资源下令   ·   滚轮缩放   ·   S 平分", 25, 878, 13, Art.Muted);
                 Label(backdrop, "按住拖动框选  ·  双指滑动移图  ·  ⌘ + 数字编队  ·  F1 指南", 741, 878, 13, Art.Muted);
 #else
-                Label(backdrop, "左键框选   ·   右键下令   ·   A 全选战士   ·   G 进攻移动   ·   S 守位   ·   F1 指南", 25, 878, 13, Art.Muted);
+                Label(backdrop, "左键框选   ·   右键下令   ·   滚轮缩放   ·   G 进攻移动   ·   S 平分   ·   F1 指南", 25, 878, 13, Art.Muted);
                 Label(backdrop, "鼠标离开战场中央即移图  ·  Ctrl + 数字编队  ·  数字选中", 741, 878, 13, Art.Muted);
 #endif
             });
@@ -523,9 +554,11 @@ namespace Qingxi
             DrawMap(g);
             string brief = battle.StageIndex + ":" + battle.Wave + ":" + battle.Phase + ":" + battle.Enemies + ":" + (int)Math.Ceiling(battle.Countdown) + ":" +
                 battle.Gathered + ":" + battle.Built + ":" + battle.Recovered + ":" + Early.Contains(mouse);
+            if (battle.Arena != null) brief += ArenaBriefKey();
+            else if (battle.IsSkirmish) brief += ":" + SkirmishBriefKey();
             DrawHud(g, briefLayer, new RectangleF(1129, 99, 289, 768), brief, DrawBrief);
             DrawOverview(g);
-            Button(g, HoldButton, "S 守位", holdCursor, CanHoldSelection);
+            Button(g, HoldButton, "Shift+S 守位", holdCursor, CanHoldSelection);
             if (HasWaveReport) Button(g, WaveReportButton, "F3 战报", false);
             string commands = CommandLayerKey(resources);
             Building barracks = commandTab == CommandTab.Recruit ? CurrentTrainingBuilding(BuildingType.Barracks) : null;
@@ -546,7 +579,8 @@ namespace Qingxi
             else if (commandTab == CommandTab.Build)
                 DrawHud(g, trainingLayer, new RectangleF(1147, 492, 252, 57), ConstructionKey(true), DrawConstructionQueue);
             DrawHud(g, commandLayer, new RectangleF(23, 756, 1090, 112), commands + ":" + battle.FarmFood + ":" + battle.Equipped + ":" + string.Join("\n", battle.Log), DrawCommands);
-            string hint = "第 " + (battle.StageIndex + 1) + " 关 · " + battle.Field.Name + "   已抵御 " + battle.Cleared + " / " + battle.StageWaves + " 波";
+            string hint = battle.IsSkirmish ? "攻防对抗 · " + battle.Field.Name :
+                "第 " + (battle.StageIndex + 1) + " 关 · " + battle.Field.Name + "   已抵御 " + battle.Cleared + " / " + battle.StageWaves + " 波";
             Label(g, hint, 1414 - Measure(g, hint, 13, true), 878, 13, Art.Amber, true);
             if (BattleFlowing) DrawTooltip(g);
         }
@@ -594,7 +628,8 @@ namespace Qingxi
             else if (selectedDeposit != null) detail = selectedDeposit.Type + ":" + selectedDeposit.Stock + ":" + selectedDeposit.Regeneration;
             else if (inspected != null && !inspected.Dead) detail = inspected.Id + ":" + inspected.Hp + ":" + inspected.Down + (inspected.InClinic != null) + (inspected.Carrier != null);
             return resources + ":" + BuildingReady(BuildingType.Barracks) + ":" + BuildingReady(BuildingType.Clinic) + ":" + plan + ":" + hovered + ":" + slotStates + ":" + activeSquad + ":" + detail + ":" +
-                commandTab + ":" + battle.Age + ":" + battle.Researching + ":" + (int)(battle.ResearchProgress * 100) + ":" + battle.HasTech(Tech.Cultivation) + battle.HasTech(Tech.Ironwork) + battle.HasTech(Tech.Medicine) + ControlPanelKey();
+                commandTab + ":" + battle.Age + ":" + battle.Researching + ":" + (int)(battle.ResearchProgress * 100) + ":" +
+                battle.HasTech(Tech.Cultivation) + battle.HasTech(Tech.Ironwork) + battle.HasTech(Tech.Medicine) + battle.HasTech(Tech.Engineering) + ControlPanelKey();
         }
 
         void DrawHeader(Graphics g)
@@ -638,29 +673,38 @@ namespace Qingxi
 
         void DrawMap(Graphics g)
         {
-            Rectangle screen = DeviceRect(Map);
-            var terrainSize = new Size((int)Math.Ceiling(Battle.Width * renderScale), (int)Math.Ceiling(Battle.Height * renderScale));
-            ResizeRaster(ref terrainPixels, terrainSize, raster => raster.DrawImage(terrain, new Rectangle(Point.Empty, terrainSize)));
-            DrawRaster(g, terrainPixels, screen, new Point((int)Math.Round(camera.X * renderScale), (int)Math.Round(camera.Y * renderScale)));
-
+            if (zoom == 1)
+            {
+                Rectangle screen = DeviceRect(Map);
+                var terrainSize = new Size((int)Math.Ceiling(battle.Field.Width * renderScale), (int)Math.Ceiling(battle.Field.Height * renderScale));
+                ResizeRaster(ref terrainPixels, terrainSize, raster => raster.DrawImage(terrain, new Rectangle(Point.Empty, terrainSize)));
+                DrawRaster(g, terrainPixels, screen, new Point((int)Math.Round(camera.X * renderScale), (int)Math.Round(camera.Y * renderScale)));
+            }
             var state = g.Save();
             g.SetClip(Map, CombineMode.Intersect);
-            g.TranslateTransform(MapX - camera.X, MapY - camera.Y);
+            g.TranslateTransform(MapX - camera.X * zoom, MapY - camera.Y * zoom);
+            g.ScaleTransform(zoom, zoom);
             g.InterpolationMode = InterpolationMode.Bilinear;
-            var visible = new RectangleF(camera.X, camera.Y, MapWidth, MapHeight);
+            var visible = new RectangleF(camera.X, camera.Y, CameraWidth, CameraHeight);
+            if (zoom != 1)
+            {
+                var source = Rectangle.FromLTRB((int)Math.Floor(visible.Left), (int)Math.Floor(visible.Top),
+                    Math.Min(terrain.Width, (int)Math.Ceiling(visible.Right)), Math.Min(terrain.Height, (int)Math.Ceiling(visible.Bottom)));
+                g.DrawImage(terrain, source, source.X, source.Y, source.Width, source.Height, GraphicsUnit.Pixel);
+            }
             visible.Inflate(100, 100);
             for (int i = 0; battle.Field.HasRiver && i < 42; i++)
             {
-                float y = (i * 59 + viewTime * (8 + i % 3)) % Battle.Height;
+                float y = (i * 59 + viewTime * (8 + i % 3)) % battle.Field.Height;
                 if (battle.Field.IsBridge(y)) continue;
                 float x = battle.Field.RiverCenter(y) + ((i * 31) % 81) - 40;
                 if (!visible.Contains(x, y)) continue;
                 Art.Line(g, Art.A(37 + i % 4 * 5, Art.C(0x9ec3b3)), 1, x, y, x + 4 + i % 9, y - .5f);
             }
             if (battle.StageIndex == 0) Label(g, "西  溪", 47, 376, 17, Art.A(162, Art.Paper), false, true);
-            for (int i = 0; i < battle.Field.Passes.Length; i++)
+            for (int i = 0; i < battle.Field.PassCount; i++)
             {
-                PointF pass = battle.Field.Passes[i];
+                PointF pass = battle.Field.PassPoint(i);
                 if (visible.Contains(pass)) Label(g, battle.Field.PassName(i), pass.X - 25, pass.Y - 39, 13, Art.Paper, true, true);
             }
             PointF rowFrom = PointF.Empty, rowTo = PointF.Empty;
@@ -675,7 +719,8 @@ namespace Qingxi
                     rowTo = Battle.Plus(rowTo, unit.TargetPoint.X, unit.TargetPoint.Y);
                     continue;
                 }
-                PointF target = unit.TargetPoint;
+                var repairSite = unit.Job == Job.Repair ? unit.Target as Building : null;
+                PointF target = repairSite == null ? unit.TargetPoint : repairSite.Pos;
                 using (var pen = new Pen(Art.A(110, Art.Jade), 1.2f) { DashPattern = new[] { 3f, 5f } }) g.DrawLine(pen, unit.Pos, target);
                 Art.Ring(g, Art.A(170, Art.Jade), 1, target.X - 7, target.Y - 4, 14, 8);
             }
@@ -714,11 +759,18 @@ namespace Qingxi
             foreach (Building b in battle.Buildings) if (visible.Contains(b.Pos)) mapObjects.Add(b);
             foreach (Unit u in battle.Units) if (!u.Dead && u.Carrier == null && u.InClinic == null && visible.Contains(u.Pos)) mapObjects.Add(u);
             mapObjects.Sort((a, b) => HeightKey(a).CompareTo(HeightKey(b)));
+            if (battle.Arena != null)
+                foreach (Unit unit in battle.Units)
+                    if (unit.Active && visible.Contains(unit.Pos))
+                    {
+                        PointF mark = DisplayPosition(unit);
+                        Art.Ring(g, SideColor(unit.Side), 1.6f, mark.X - 11, mark.Y - 4, 22, 8);
+                    }
             var spriteState = g.Save();
             g.ResetTransform();
             g.InterpolationMode = InterpolationMode.NearestNeighbor;
             g.PixelOffsetMode = PixelOffsetMode.Half;
-            sprites.Prepare(renderScale);
+            sprites.Prepare(renderScale * zoom);
             foreach (Equipment item in battle.GroundEquipment)
                 if (visible.Contains(item.Pos)) sprites.Draw(g, item, SpritePosition(item.Pos));
             foreach (object item in mapObjects)
@@ -751,10 +803,13 @@ namespace Qingxi
             {
                 if (!b.Alive || !visible.Contains(b.Pos)) continue;
                 Art.BuildingSmoke(g, b, viewTime);
-                if (b.Type == BuildingType.Hall || b.Type == BuildingType.Clinic || b.Type == BuildingType.Barracks)
+                if (b.Enemy || b.Type == BuildingType.Hall || b.Type == BuildingType.Clinic || b.Type == BuildingType.Barracks)
                 {
-                    int patients = battle.Units.FindAll(u => u.InClinic == b).Count;
-                    DrawMapTag(g, b.Pos.X, b.Pos.Y + 23, Battle.BuildingName(b.Type) + (patients > 0 ? "  " + patients : ""), b.Type == BuildingType.Clinic ? Art.Jade : Art.Amber, BuildingIcon(b.Type), b == selectedBuilding);
+                    int patients = b.Type == BuildingType.Clinic ? battle.Units.FindAll(u => u.InClinic == b).Count : 0;
+                    string name = battle.Arena != null && b.Type == BuildingType.Hall ? battle.ArenaFactionName(b.Side) + "指挥所" :
+                        b.Enemy && !battle.AreHostile(0, b.Side) ? "盟友" + Battle.BuildingName(b.Type) : Battle.BuildingName(b);
+                    Color mark = battle.Arena != null || b.Enemy ? SideColor(b.Side) : b.Type == BuildingType.Clinic ? Art.Jade : Art.Amber;
+                    DrawMapTag(g, b.Pos.X, b.Pos.Y + 23, name + (patients > 0 ? "  " + patients : ""), mark, BuildingIcon(b.Type), b == selectedBuilding);
                 }
                 if (Battle.IsProducer(b.Type) && b.Ready)
                 {
@@ -765,7 +820,7 @@ namespace Qingxi
                 if (!b.Ready || b.Hp < b.MaxHp * .93f || b == selectedBuilding)
                 {
                     float y = b.Pos.Y - (b.Ready ? Art.BuildingHeight(b.Type) : 34) - 6;
-                    DrawBar(g, b.Pos.X - 22, y, 44, 4, b.Ready ? b.Hp / (float)b.MaxHp : b.Progress, b.Ready ? Art.Jade : Art.Amber);
+                    DrawBar(g, b.Pos.X - 22, y, 44, 4, b.Ready ? b.Hp / (float)b.MaxHp : b.Progress, b.Ready ? SideColor(b.Side) : Art.Amber);
                 }
             }
             foreach (Building b in battle.Buildings)
@@ -781,7 +836,7 @@ namespace Qingxi
                     Art.Poly(g, Art.Jade, p.X - 4, y - 2, p.X + 4, y - 2, p.X, y + 3);
                 }
                 else if (u.Passenger != null) DrawMapTag(g, p.X, p.Y - 56, "搬运伤员", Art.Jade, "plus", false);
-                else if (selected.Contains(u) || inspected == u || u.Hp < u.MaxHp) DrawBar(g, p.X - 11, p.Y - (u.Role == Role.Brute ? 44 : 37), 22, 3, u.Hp / (float)u.MaxHp, u.Enemy ? Art.Red : Art.Jade);
+                else if (selected.Contains(u) || inspected == u || u.Hp < u.MaxHp) DrawBar(g, p.X - 11, p.Y - (u.Role == Role.Brute ? 44 : 37), 22, 3, u.Hp / (float)u.MaxHp, SideColor(u.Side));
             }
             DrawEffects(g, visible);
             if (plan.HasValue && Map.Contains(mouse)) DrawPlacement(g);
@@ -807,9 +862,10 @@ namespace Qingxi
                 Art.Line(g, Art.Amber, 1.5f, x, y, x + (i % 2 == 0 ? 12 : -12), y);
                 Art.Line(g, Art.Amber, 1.5f, x, y, x, y + (i / 2 == 0 ? 12 : -12));
             }
-            Art.Plaque(g, 38, 114, 124, 28, Art.A(226, Art.Ink), Art.A(160, Art.Edge));
+            Art.Plaque(g, 38, 114, 172, 28, Art.A(226, Art.Ink), Art.A(160, Art.Edge));
             Art.Icon(g, "flag", 45, 119, 18, Art.Amber);
             Label(g, battle.Field.Classic ? "青溪河谷" : battle.Field.Name, 72, 120, 13, Art.Paper, true);
+            Label(g, (int)Math.Round(zoom * 100) + "%", 161, 120, 12, Art.Muted);
             if (battle.NoticeTime > 0 && !Finished)
             {
                 float w = Measure(g, battle.Notice, 16, true) + 56;
@@ -847,6 +903,8 @@ namespace Qingxi
 
         void DrawLaneMarkers(Graphics g)
         {
+            if (battle.Arena != null) return;
+            if (battle.IsSkirmish) { DrawRivalMarker(g); return; }
             int lane = battle.Phase == Phase.Ready ? battle.NextEntrance : battle.ActiveEntrance;
             int wave = battle.Phase == Phase.Ready ? battle.Wave + 1 : battle.Wave;
             Battlefield field = battle.Field;
@@ -942,6 +1000,11 @@ namespace Qingxi
                             CenterText(g, effect.Caption, x, y - 33 - f * 24, 16, Art.A(alpha, Art.Jade), true);
                         }
                         break;
+                    case EffectKind.Repair:
+                        Color repaired = Art.A(alpha, Art.C(0xffd48a));
+                        Art.Icon(g, "repair", x - 7, y - 14 - f * 15, 14, repaired);
+                        CenterText(g, effect.Caption, x, y - 29 - f * 15, 14, repaired, true);
+                        break;
                 }
             }
         }
@@ -959,7 +1022,8 @@ namespace Qingxi
             string error = battle.PlacementError(type, p);
             Color color = error == null ? Art.Jade : Art.Red;
             int x0 = Math.Max(0, (int)p.X / Battle.Cell - 3), y0 = Math.Max(0, (int)p.Y / Battle.Cell - 3);
-            for (int x = x0; x < Math.Min(x0 + 7, Battle.Cols); x++) for (int y = y0; y < Math.Min(y0 + 7, Battle.Rows); y++)
+            for (int x = x0; x < Math.Min(x0 + 7, battle.Field.Width / Battle.Cell); x++)
+                for (int y = y0; y < Math.Min(y0 + 7, battle.Field.Height / Battle.Cell); y++)
                 Art.Border(g, Art.A(32, Art.Paper), x * 32, y * 32, 32, 32);
             if (type == BuildingType.Tower) Art.Ring(g, Art.A(118, color), 1.15f, p.X - 197, p.Y - 197, 394, 394);
             float r = Battle.Radius(type) + 6;
@@ -984,6 +1048,8 @@ namespace Qingxi
             Art.Oval(g, Art.Jade, 1284, 123, 5, 5); Label(g, "友军", 1296, 115, 11, Art.Muted);
             Art.Oval(g, Art.Red, 1344, 123, 5, 5); Label(g, "敌军", 1356, 115, 11, Art.Muted);
             Art.Line(g, Art.Edge, 1, 1149, 552, 1397, 552);
+            if (battle.Arena != null) { DrawArenaBrief(g); return; }
+            if (battle.IsSkirmish) { DrawSkirmishBrief(g); return; }
             Label(g, "第 " + (battle.StageIndex + 1) + " 关 · " + battle.Field.Name, 1150, 569, 16, Art.Paper, true, true);
             Label(g, "守住议事堂", 1325, 573, 12, Art.Muted);
             Art.Rect(g, Art.C(0x12221e), 1149, 598, 248, 55);
@@ -1035,7 +1101,9 @@ namespace Qingxi
                 if (b.Alive)
                 {
                     PointF p = OverviewPoint(b.Pos);
-                    Art.Rect(g, b.Type == BuildingType.Hall ? Art.Amber : Art.C(0xc9b285), p.X - 2, p.Y - 2, 4, 4);
+                    Color mark = battle.Arena != null || b.Enemy ? SideColor(b.Side) : b.Type == BuildingType.Hall ? Art.Amber : Art.C(0xc9b285);
+                    Art.Rect(g, mark, p.X - 2, p.Y - 2, 4, 4);
+                    if ((battle.Arena != null || b.Enemy) && b.Type == BuildingType.Hall) Art.Ring(g, mark, 1.3f, p.X - 6, p.Y - 6, 12, 12);
                     if (b.Rally.HasValue)
                     {
                         PointF rally = OverviewPoint(b.Rally.Value);
@@ -1046,15 +1114,15 @@ namespace Qingxi
                 if (u.Active)
                 {
                     PointF p = OverviewPoint(u.Pos);
-                    Art.Oval(g, u.Enemy ? Art.Red : Art.Jade, p.X - 1.5f, p.Y - 1.5f, 3, 3);
+                    Art.Oval(g, SideColor(u.Side), p.X - 1.5f, p.Y - 1.5f, 3, 3);
                 }
-            foreach (PointF pass in battle.Field.Passes)
+            for (int i = 0; i < battle.Field.PassCount; i++)
             {
-                PointF p = OverviewPoint(pass);
+                PointF p = OverviewPoint(battle.Field.PassPoint(i));
                 Art.Poly(g, Art.Amber, p.X, p.Y - 4, p.X + 4, p.Y, p.X, p.Y + 4, p.X - 4, p.Y);
             }
             PointF cameraMarker = OverviewPoint(camera);
-            float cameraWidth = Minimap.Width * MapWidth / Battle.Width, cameraHeight = Minimap.Height * MapHeight / Battle.Height;
+            float cameraWidth = Minimap.Width * CameraWidth / battle.Field.Width, cameraHeight = Minimap.Height * CameraHeight / battle.Field.Height;
             Art.Rect(g, Art.A(27, Art.Paper), cameraMarker.X, cameraMarker.Y, cameraWidth, cameraHeight);
             Art.Border(g, Art.A(220, Art.Paper), cameraMarker.X, cameraMarker.Y, cameraWidth, cameraHeight);
             DrawHoldMarkers(g, true);
@@ -1062,9 +1130,9 @@ namespace Qingxi
             Art.Border(g, Art.Edge, Minimap.X - 1, Minimap.Y - 1, Minimap.Width + 2, Minimap.Height + 2);
         }
 
-        static PointF OverviewPoint(PointF world)
+        PointF OverviewPoint(PointF world)
         {
-            return new PointF(Minimap.X + world.X / Battle.Width * Minimap.Width, Minimap.Y + world.Y / Battle.Height * Minimap.Height);
+            return new PointF(Minimap.X + world.X / battle.Field.Width * Minimap.Width, Minimap.Y + world.Y / battle.Field.Height * Minimap.Height);
         }
 
         void Objective(Graphics g, int y, string label, bool done, string status)
@@ -1099,6 +1167,7 @@ namespace Qingxi
             {
                 case Role.Worker: return "worker";
                 case Role.Medic: return "medic";
+                case Role.Engineer: return "repair";
                 case Role.Siege: return "pulse";
                 case Role.Archer:
                 case Role.Skirmisher: return "archer";
@@ -1109,7 +1178,7 @@ namespace Qingxi
         }
         static RectangleF TabBox(int i) { return new RectangleF(1150 + i * 83, 283, 80, 31); }
         static RectangleF PlanBox(int i) { return new RectangleF(1150 + (i % 2) * 127, 325 + (i / 2) * 34, 119, 32); }
-        static RectangleF RecruitBox(int i) { return new RectangleF(1150 + (i % 2) * 127, 325 + (i / 2) * 49, 119, 45); }
+        static RectangleF RecruitBox(int i) { return new RectangleF(1150 + (i % 2) * 127, 325 + (i / 2) * 37, 119, 34); }
         static RectangleF TrainingTabBox(BuildingType type) { return new RectangleF(type == BuildingType.Clinic ? 1300 : 1252, 475, 44, 16); }
         static RectangleF TrainingBox(int i) { return new RectangleF(1150 + i * 50, 493, 46, 29); }
         static RectangleF CancelBox(int i)
@@ -1123,13 +1192,13 @@ namespace Qingxi
             for (int i = 0; i < Battle.TrainingLimit; i++) if (TrainingBox(i).Contains(p)) return i;
             return -1;
         }
-        static RectangleF TechBox(int i) { return new RectangleF(1150, 391 + i * 51, 246, 48); }
+        static RectangleF TechBox(int i) { return new RectangleF(1150, 390 + i * 42, 246, 39); }
         static RectangleF SquadBox(int i) { return new RectangleF(82 + i * 21, 766, 18, 18); }
-        bool BuildingReady(BuildingType type) { return battle.Buildings.Exists(b => b.Type == type && b.Alive && b.Ready); }
+        bool BuildingReady(BuildingType type) { return battle.Buildings.Exists(b => !b.Enemy && b.Type == type && b.Alive && b.Ready); }
 
         Building CurrentTrainingBuilding(BuildingType type)
         {
-            if (selectedBuilding != null && selectedBuilding.Type == type && selectedBuilding.Alive) return selectedBuilding;
+            if (selectedBuilding != null && !selectedBuilding.Enemy && selectedBuilding.Type == type && selectedBuilding.Alive) return selectedBuilding;
             Building focused = type == BuildingType.Clinic ? focusedClinic : focusedBarracks;
             return focused != null && focused.Alive ? focused : battle.DefaultTrainingBuilding(type);
         }
@@ -1215,14 +1284,17 @@ namespace Qingxi
                 if (b.Ready && Battle.IsProducer(b.Type)) detail = CropStatus(b) + " · 村民右键生产";
                 if (b.Type == BuildingType.Warehouse) detail += "  ·  各资源库存 +" + Battle.WarehouseStorage;
                 if (b.Type == BuildingType.House) detail += "  ·  人口上限 +" + Battle.HousePopulation;
-                if (b.Type == BuildingType.Hall) detail = "耐久 " + b.Hp + " / " + b.MaxHp + "  ·  T 科技";
-                DrawSelection(g, BuildingIcon(b.Type), Battle.BuildingName(b.Type), detail, Art.Amber);
+                if (b.Type == BuildingType.Hall && !b.Enemy) detail = "耐久 " + b.Hp + " / " + b.MaxHp + "  ·  T 科技";
+                bool ally = b.Enemy && !battle.AreHostile(0, b.Side);
+                DrawSelection(g, BuildingIcon(b.Type), ally ? "盟友 · " + Battle.BuildingName(b.Type) : Battle.BuildingName(b),
+                    detail, b.Enemy ? SideColor(b.Side) : Art.Amber);
             }
             else if (selectedDeposit != null) DrawSelection(g, ResourceIcons[(int)selectedDeposit.Type], NodeStatus(selectedDeposit), "储量 " + selectedDeposit.Stock + (selectedDeposit.CanRenew ? " · 可补种" : " · 不可再生"), ResourceColors[(int)selectedDeposit.Type]);
             else if (inspected != null && !inspected.Dead)
             {
                 string detail = inspected.InClinic != null ? "治疗中，即将返回阵线" : inspected.Carrier != null ? "正在送往医庐" : inspected.Down ? "选择己方单位后，右键救援" : "生命  " + inspected.Hp + " / " + inspected.MaxHp;
-                DrawSelection(g, inspected.Down ? "plus" : RoleIcon(inspected.Role), Battle.RoleName(inspected.Role), detail, inspected.Enemy ? Art.Red : Art.Jade);
+                string name = inspected.Enemy && !battle.AreHostile(0, inspected.Side) ? "盟友 · " + Battle.RoleName(inspected.Role) : Battle.RoleName(inspected.Role);
+                DrawSelection(g, inspected.Down ? "plus" : RoleIcon(inspected.Role), name, detail, SideColor(inspected.Side));
             }
             else DrawSelection(g, "guard", "尚未选择单位", "左键点选或拖动鼠标框选", Art.Muted);
         }
@@ -1252,7 +1324,8 @@ namespace Qingxi
                 {
                     Role role = Recruits[i];
                     int[] cost = Battle.Cost(role);
-                    Building building = role == Role.Medic ? clinic : Battle.IsSoldier(role) ? barracks : null;
+                    BuildingType type = Battle.RecruitAt(role);
+                    Building building = type == BuildingType.Clinic ? clinic : type == BuildingType.Barracks ? barracks : null;
                     bool ready = role == Role.Worker ? BuildingReady(BuildingType.Hall) :
                         building != null && building.Ready && building.Training.Count < Battle.TrainingLimit;
                     int queued = 0;
@@ -1262,8 +1335,8 @@ namespace Qingxi
                     bool unlocked = battle.RoleUnlocked(role);
                     CommandCard(g, RecruitBox(i), Battle.RoleName(role), RoleIcon(role), RecruitKeys[i], cost,
                         space && ready && unlocked && battle.CanPay(cost), active);
-                    if (queued > 0) Label(g, "×" + queued, RecruitBox(i).Right - 23, RecruitBox(i).Y + 17, 10, Art.Amber, true);
-                    else if (!unlocked) Label(g, "工坊", RecruitBox(i).Right - 31, RecruitBox(i).Y + 18, 9, Art.Muted);
+                    if (queued > 0) Label(g, "×" + queued, RecruitBox(i).Right - 20, RecruitBox(i).Y + 19, 10, Art.Amber, true);
+                    else if (!unlocked) Label(g, "工坊", RecruitBox(i).Right - 26, RecruitBox(i).Y + 19, 9, Art.Muted);
                 }
                 return;
             }
@@ -1282,7 +1355,7 @@ namespace Qingxi
             if (building != null)
                 foreach (Building b in battle.Buildings)
                 {
-                    if (b.Type == building.Type) number++;
+                    if (!b.Enemy && b.Type == building.Type) number++;
                     if (b == building) break;
                 }
             string name = Battle.BuildingName(trainingQueueType);
@@ -1344,13 +1417,13 @@ namespace Qingxi
             Color mark = active ? Art.Amber : enabled ? Art.Jade : Art.Muted;
             Color fill = active ? Art.C(0x3e3d2c) : rect.Contains(mouse) ? Art.C(0x2c4339) : Art.C(0x21352f);
             Art.Plaque(g, rect.X, rect.Y, rect.Width, rect.Height, fill, active ? Art.Amber : Art.Edge);
-            Art.Icon(g, icon, rect.X + 8, rect.Y + 6, 20, mark);
-            Label(g, name, rect.X + 33, rect.Y + 8, 13, enabled ? Art.Paper : Art.Muted, true);
+            Art.Icon(g, icon, rect.X + 8, rect.Y + 4, 16, mark);
+            Label(g, name, rect.X + 31, rect.Y + 3, 13, enabled ? Art.Paper : Art.Muted, true);
             int badgeWidth = key.Length > 1 ? 29 : 15;
             float badge = rect.Right - badgeWidth - 5;
             Art.Rect(g, Art.Ink, badge, rect.Y + 4, badgeWidth, 13);
             CenterText(g, key, badge + badgeWidth / 2f, rect.Y + 4, 9, Art.Amber, true);
-            DrawCosts(g, cost, rect.X + 9, rect.Y + 29, 33);
+            DrawCosts(g, cost, rect.X + 9, rect.Y + 19, 28);
         }
 
         void TechCard(Graphics g, int i)
@@ -1362,13 +1435,13 @@ namespace Qingxi
             bool available = !done && !battle.Researching.HasValue && battle.CanPay(cost);
             Color color = done ? Art.Jade : active ? Art.Amber : available ? Art.Paper : Art.Muted;
             Art.Plaque(g, box.X, box.Y, box.Width, box.Height, box.Contains(mouse) ? Art.PanelLight : Art.C(0x21352f), done || active ? color : Art.Edge);
-            Art.Icon(g, TechIcons[i], box.X + 12, box.Y + 10, 23, color);
+            Art.Icon(g, TechIcons[i], box.X + 12, box.Y + 9, 21, color);
             Label(g, Battle.TechName(tech), box.X + 46, box.Y + 2, 13, color, true);
-            Label(g, TechDetails[i], box.X + 46, box.Y + 18, 11, Art.Muted);
+            Label(g, TechDetails[i], box.X + 46, box.Y + 14, 11, Art.Muted);
             string status = done ? "已研究" : active ? "研究中 " + (int)(battle.ResearchProgress * 100) + "%" : Battle.ResearchTime(tech) + " 秒";
             Label(g, status, box.Right - Measure(g, status, 11, true) - 11, box.Y + 3, 11, color, true);
             if (active) DrawBar(g, box.X + 46, box.Bottom - 9, box.Width - 58, 4, battle.ResearchProgress, Art.Amber);
-            else if (!done) DrawCosts(g, cost, box.X + 46, box.Y + 32, 40);
+            else if (!done) DrawCosts(g, cost, box.X + 46, box.Y + 25, 40);
         }
 
         void DrawCosts(Graphics g, int[] cost, float x, float y, int spacing)
@@ -1401,18 +1474,19 @@ namespace Qingxi
                 case Job.Gather: return u.Cargo > 0 ? "运送资源" : "采集中";
                 case Job.Replant: return u.Cargo > 0 ? "运送资源" : u.Target is Deposit && ((Deposit)u.Target).Regeneration == Renewal.Growing ? "等待生长" : "补种中";
                 case Job.Farm: return u.Cargo > 0 ? "运送资源" : "生产中";
+                case Job.Repair: return u.Moving ? "前往维修" : "维修建筑";
                 case Job.Pickup: return "拾取装备";
                 case Job.Move: return "移动中";
-                case Job.Return: return u.ReturnSquad == null ? "返回原阵线" : "返回编队";
+                case Job.Return: return u.ReturnSquad == null && u.SupportSquad == null ? "返回原阵线" : "返回编队";
                 case Job.Rescue: return "前往救援";
                 case Job.Carry: return "搬运伤员";
                 case Job.Treat: return "前往医庐";
                 case Job.Escort: return "跟随救护";
-                case Job.SquadSupport: return "随队治疗";
+                case Job.SquadSupport: return u.Role == Role.Engineer ? "随队行动" : "随队治疗";
                 case Job.Hold: return "守位";
                 case Job.Attack: return "攻击中";
                 case Job.AttackMove: return "进攻移动";
-                default: return u.Role == Role.Worker ? "待命" : u.Role == Role.Medic ? "就地救护" : "就地防守";
+                default: return u.Role == Role.Worker || u.Role == Role.Engineer ? "待命" : u.Role == Role.Medic ? "就地救护" : "就地防守";
             }
         }
 
@@ -1426,7 +1500,8 @@ namespace Qingxi
                 "弓手出手快，近战贴身时会短退。",
                 "医庐训练 · Shift + 单击批量排队 · 随队治疗和救援",
                 "长矛兵的近战距离较远，对重甲敌兵有额外伤害。",
-                "工坊时代解锁。弩手射程更远，对破城机有额外伤害。"
+                "工坊时代解锁。弩手射程更远，对破城机有额外伤害。",
+                "兵营训练 · 右键手动维修 · 研究工程学后随队自动维修并归队"
             };
             if (commandTab == CommandTab.Build)
             {
@@ -1472,6 +1547,8 @@ namespace Qingxi
             var b = target as Building;
             var gear = target as Equipment;
             string text = gear != null ? gear.Name + " · " + gear.Detail + " · 右键装备" : u != null && u.Down ? "右键救援 · 先选择一名己方单位" : d != null ? NodeStatus(d) + " · 储量 " + d.Stock + (d.CanRenew ? d.NeedsReplant ? " · 村民右键补种" : " · Shift + 右键补种" : " · 不可再生") :
+                battle.CanRepairBuilding(b) ? "耐久 " + b.Hp + " / " + b.MaxHp + " · 选中修理工后右键维修" :
+                b != null && b.Enemy ? battle.AreHostile(0, b.Side) ? "选中战斗单位后，右键进攻" + Battle.BuildingName(b) : "盟友 · " + Battle.BuildingName(b.Type) :
                 b != null && b.Ready && Battle.IsProducer(b.Type) ? CropStatus(b) + " · 村民右键生产" :
                 b != null && b.Ready && b.Type == BuildingType.Clinic ? "选中医庐后右键设集结点 · 受伤单位可右键送医" :
                 b != null && b.Ready && b.Type == BuildingType.Barracks ? "选中兵营后右键战场 · 设置集结点" : null;
@@ -1496,9 +1573,9 @@ namespace Qingxi
             Art.Rect(g, Art.A(193, Art.Ink), 0, 0, ViewWidth, ViewHeight);
             Art.Plaque(g, 426, 246, 588, 452, Art.Panel, Art.C(0x6f765e));
             Brand(g, 689, 276, 62);
-            string title = paused ? "战斗暂停" : battle.HasNextStage ? "第 " + (battle.StageIndex + 1) + " 关完成" : "战役完成";
+            string title = paused ? "战斗暂停" : battle.IsSkirmish ? "攻防获胜" : battle.HasNextStage ? "第 " + (battle.StageIndex + 1) + " 关完成" : "战役完成";
             CenterText(g, title, 720, 357, 39, Art.Paper, true);
-            string detail = paused ? "开局、每波结算及退出时，保存到自动档。" : battle.HasNextStage
+            string detail = paused ? "开局、结算及退出时，保存到自动档。" : battle.IsSkirmish ? "敌军指挥所已攻破，" + battle.Field.Name + "由我方控制。" : battle.HasNextStage
                 ? "守住" + battle.Field.Name + "。部队和科技将转进" + Battlefield.Stages[battle.StageIndex + 1].Name + "。"
                 : "断脊山口的号角停了，通往青溪村的道路恢复畅通。";
             CenterText(g, detail, 720, 425, 17, Art.Muted);
@@ -1507,7 +1584,7 @@ namespace Qingxi
                 CenterText(g, "击退敌军  " + battle.Defeated + "      治疗归队  " + battle.Recovered + "      未能获救  " + battle.LostUnits, 720, 478, 16, Art.Amber, true);
                 if (saveStatusError)
                     CenterText(g, saveStatus, 720, 514, 13, Art.Red);
-                Button(g, OverlayPrimary, battle.HasNextStage ? "进入下一关" : "再守一夜", true);
+                Button(g, OverlayPrimary, battle.IsSkirmish ? "再打一局" : battle.HasNextStage ? "进入下一关" : "再守一夜", true);
             }
             else
             {
@@ -1535,8 +1612,8 @@ namespace Qingxi
             GuideRow(g, 382, "flag", "兵营训练与集结", "点击兵种排队，Shift 批量，右键队列取消。右键战场或雷达设置集结点。");
             GuideRow(g, 435, "medic", "医护救援", "医庐可批量训练医护兵。右键设集结点，伤员康复后自动归队。");
             GuideRow(g, 488, "swords", "晋升与装备", "合适兵种自动拾取附近更好的装备。也可选中单位后右键指定战利品。");
-            GuideRow(g, 541, "hall", "时代科技", "按 T 打开科技，从古代推进到未来。F2 回看当前章节。");
-            Label(g, "混选后用 Z / X / C / B / N / J 按兵种筛选，也可点击下方兵种卡。", 463, 608, 13, Art.Amber);
+            GuideRow(g, 541, "repair", "建筑维修", "修理工可随队行动。研究工程学后，自动修理附近建筑并归队。");
+            Label(g, "S 平分或切换所选单位   ·   Z / X / C / B / N / J / D 按兵种筛选", 463, 608, 13, Art.Amber);
             Label(g, "Ctrl + 数字保存编队   ·   数字召回   ·   双按数字定位   ·   空格暂停", 463, 634, 12, Art.Muted);
             Button(g, GuideBack, menu ? "返回标题" : "返回战场", true);
         }
@@ -1565,8 +1642,16 @@ namespace Qingxi
         protected override void OnScroll(Point location, float deltaX, float deltaY)
         {
             if (!BattleFlowing || dragging || pan != Pan.None || !Map.Contains(ToView(location))) return;
-            MoveCamera(camera.X - deltaX / ViewScale, camera.Y + deltaY / ViewScale);
+            MoveCamera(camera.X - deltaX / (ViewScale * zoom), camera.Y + deltaY / (ViewScale * zoom));
             Invalidate();
+        }
+
+        protected override void OnWheelZoom(Point location, float steps) { ZoomMap(location, steps); }
+#else
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            ZoomMap(e.Location, e.Delta / 120f);
         }
 #endif
 
@@ -1586,7 +1671,7 @@ namespace Qingxi
 
         void DragCamera()
         {
-            MoveCamera(camera.X + grabPoint.X - mouse.X, camera.Y + grabPoint.Y - mouse.Y);
+            MoveCamera(camera.X + (grabPoint.X - mouse.X) / zoom, camera.Y + (grabPoint.Y - mouse.Y) / zoom);
             grabPoint = mouse;
         }
 
@@ -1683,9 +1768,7 @@ namespace Qingxi
                     else if (attackCursor)
                     {
                         PointF point = World(mouse);
-                        Unit target = HitTarget(point) as Unit;
-                        if (target == null || !target.Enemy || !target.Active) target = null;
-                        battle.AttackOrder(selected, target, target == null ? point : target.Pos, activeSquad >= 0 ? squads[activeSquad] : null);
+                        battle.AttackOrder(selected, HitTarget(point), point, activeSquad >= 0 ? squads[activeSquad] : null);
                         attackCursor = false;
                     }
                     else if (plan.HasValue)
@@ -1778,7 +1861,7 @@ namespace Qingxi
             if (!Finished && PauseSave.Contains(mouse)) OpenSavePicker(SavePicker.Save);
             else if (!Finished && PauseLoad.Contains(mouse)) { if (HasSlotFiles) OpenSavePicker(SavePicker.Load); }
             else if (OverlayPrimary.Contains(mouse)) { if (Finished) AdvanceCampaign(); else paused = false; }
-            else if (OverlayLeft.Contains(mouse)) { if (Finished) guide = true; else StartStage(battle.StageIndex); }
+            else if (OverlayLeft.Contains(mouse)) { if (Finished) guide = true; else RestartCurrentStage(); }
             else if (OverlayRight.Contains(mouse)) SaveAndReturn();
             else if (PauseBox.Contains(mouse) && !Finished) paused = false;
         }
@@ -1821,6 +1904,7 @@ namespace Qingxi
             }
 #endif
             if (!appendSelection) ClearSelection();
+            else otherHalf = null;
             activeSquad = -1;
             if (dragMoved)
             {
@@ -1860,11 +1944,11 @@ namespace Qingxi
             if (selected.Count == 0 || !Map.Contains(mouse)) return false;
 
             object target = HitTarget(World(mouse));
-            var enemy = target as Unit;
             var producer = target as Building;
-            bool resource = target is Deposit || (producer != null && producer.Ready && Battle.IsProducer(producer.Type));
+            bool resource = target is Deposit || (producer != null && !producer.Enemy && producer.Ready && Battle.IsProducer(producer.Type));
             bool canGather = resource && selected.Exists(u => u.Active && u.Role == Role.Worker && u.Passenger == null);
-            if (target != null && !(enemy != null && enemy.Enemy && enemy.Active) && !canGather) return false;
+            bool canRepair = battle.CanRepairBuilding(producer) && selected.Exists(u => u.Active && u.Role == Role.Engineer);
+            if (target != null && !battle.HostilePosition(target).HasValue && !canGather && !canRepair) return false;
 
             IssueBattlefieldOrder(mouse);
             return true;
@@ -1942,7 +2026,16 @@ namespace Qingxi
             ClearSelection(); selected.Add(unit); placement = null;
         }
 
-        void ClearSelection() { selected.Clear(); selectedBuilding = null; selectedDeposit = null; inspected = null; activeSquad = -1; attackCursor = holdCursor = false; }
+        void ClearSelection()
+        {
+            selected.Clear();
+            otherHalf = null;
+            selectedBuilding = null;
+            selectedDeposit = null;
+            inspected = null;
+            activeSquad = -1;
+            attackCursor = holdCursor = false;
+        }
         void SelectRole(bool military)
         {
             ClearSelection(); placement = null;
@@ -1972,7 +2065,7 @@ namespace Qingxi
             {
                 PointF center = PointF.Empty;
                 foreach (Unit u in selected) center = Battle.Plus(center, u.Pos.X, u.Pos.Y);
-                MoveCamera(center.X / selected.Count - MapWidth / 2f, center.Y / selected.Count - MapHeight / 2f);
+                CenterCamera(new PointF(center.X / selected.Count, center.Y / selected.Count));
                 lastRecall = -1;
                 battle.Alert("已定位编队 " + (slot + 1) % 10);
             }
@@ -2076,7 +2169,11 @@ namespace Qingxi
                 else if (key == Keys.A) SelectRole(true);
                 else if (key == Keys.V) SelectRole(false);
                 else if (key == Keys.G) ChooseAttack();
-                else if (key == Keys.S && (keyData & Keys.Modifiers) == Keys.None) ChooseHold();
+                else if (keyData == Keys.S)
+                {
+                    if ((msg.LParam.ToInt64() & (1L << 30)) == 0) SplitSelection();
+                }
+                else if (keyData == (Keys.Shift | Keys.S)) ChooseHold();
                 else if (key == Keys.T) ChangeTab(commandTab == CommandTab.Research ? CommandTab.Build : CommandTab.Research);
                 else if (key == Keys.Q) Recruit(0);
                 else if (key == Keys.E) Recruit(1, (keyData & Keys.Shift) != 0);
@@ -2084,6 +2181,7 @@ namespace Qingxi
                 else if (key == Keys.H) Recruit(3, (keyData & Keys.Shift) != 0);
                 else if (key == Keys.U) Recruit(4, (keyData & Keys.Shift) != 0);
                 else if (key == Keys.I) Recruit(5, (keyData & Keys.Shift) != 0);
+                else if (key == Keys.K) Recruit(6, (keyData & Keys.Shift) != 0);
                 else if ((keyData & Keys.Modifiers) != Keys.None || !FilterByKey(key)) return base.ProcessCmdKey(ref msg, keyData);
                 UpdateCursor();
                 Invalidate();

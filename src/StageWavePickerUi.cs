@@ -78,8 +78,9 @@ namespace Qingxi
         {
             Art.Rect(g, Art.A(207, Art.Ink), 0, 0, ViewWidth, ViewHeight);
             Art.Plaque(g, 304, 158, 832, 553, Art.Panel, Art.C(0x737e67));
-            Label(g, "从指定波次继续", 332, 182, 29, Art.Paper, true, true);
-            Label(g, "第 " + (selectedStage + 1) + " 关 · " + Battlefield.Stages[selectedStage].Name, 334, 235, 15, Art.Amber);
+            bool skirmish = Battlefield.IsSkirmishStage(selectedStage);
+            Label(g, skirmish ? "从进攻节点继续" : "从指定波次继续", 332, 182, 29, Art.Paper, true, true);
+            Label(g, (skirmish ? "攻防对抗" : "第 " + (selectedStage + 1) + " 关") + " · " + Battlefield.Stages[selectedStage].Name, 334, 235, 15, Art.Amber);
 
             if (stageWaveCampaigns.Count > 1)
             {
@@ -95,9 +96,7 @@ namespace Qingxi
                 bool selected = i == stageWaveSelection;
                 Color accent = selected ? Art.Amber : box.Contains(mouse) ? Art.Jade : Art.Edge;
                 Art.Plaque(g, box.X, box.Y, box.Width, box.Height, selected ? Art.C(0x344137) : Art.C(0x1a2c27), accent);
-                string title = info.Wave == 0 ? "开局备战" : "第 " + info.Wave + " 波结算";
-                if (info.Phase == Phase.Won) title += " · 通关";
-                Label(g, title, box.X + 13, box.Y + 10, 18, selected ? Art.Amber : Art.Paper, true);
+                Label(g, CheckpointName(info), box.X + 13, box.Y + 10, 18, selected ? Art.Amber : Art.Paper, true);
                 string timing = info.SavedUtc.ToLocalTime().ToString("MM-dd HH:mm") + (info.Backup ? " · 备份" : "");
                 Label(g, Battle.EraName(info.Age) + "  /  " + timing, box.X + 14, box.Y + 45, 12, Art.Muted);
             }
@@ -107,12 +106,12 @@ namespace Qingxi
             if (available)
             {
                 int wave = stageWaveCheckpoints[stageWaveSelection].Info.Wave;
-                string hint = victory ? "该档位已完成本关，可查看结算。" : "读取后进入第 " + (wave + 1) + " 波备战。";
+                string hint = victory ? "该档位已通关，可查看结算。" : skirmish ? "从所选进攻节点恢复攻防对抗。" : "读取后进入第 " + (wave + 1) + " 波备战。";
                 Label(g, hint, 333, 582, 14, Art.Muted);
             }
             else
             {
-                Label(g, stageWaveReadFailed ? "无法读取这局的波次自动档。" : "这局暂无可读取的开局或波次结算自动档。",
+                Label(g, stageWaveReadFailed ? "无法读取这局的自动档。" : "这局暂无可读取的开局或结算自动档。",
                     333, 314, 15, stageWaveReadFailed ? Art.Red : Art.Muted);
             }
             Button(g, StageWaveBack, "返回关卡选择", false);

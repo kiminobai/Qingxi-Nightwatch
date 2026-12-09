@@ -61,7 +61,7 @@ namespace Qingxi
             {
                 CampaignId = campaignId, Battle = battle.Capture(), Squads = groups, SquadAssignedAt = squadAssignedAt, SquadAssignment = squadAssignment,
                 ActiveSquad = activeSquad, SeenChapter = seenChapter, StoryOpen = storyOpen, WaveReportOpen = waveReportOpen, CommandTab = (int)commandTab,
-                Camera = camera, Selection = selected, SelectedBuilding = selectedBuilding, FocusedBarracks = focusedBarracks,
+                Camera = camera, CameraZoom = zoom, Selection = selected, SelectedBuilding = selectedBuilding, FocusedBarracks = focusedBarracks,
                 FocusedClinic = focusedClinic, TrainingQueueType = trainingQueueType,
                 SelectedDeposit = selectedDeposit, Inspected = inspected, Placement = placement
             };
@@ -69,16 +69,21 @@ namespace Qingxi
 
         void StartCampaign() { StartStage(0); }
 
-        void StartStage(int stage)
+        void StartStage(int stage, ArenaSettings settings = null)
         {
             if (!CanEnterStage(stage)) return;
-            ResetBattle(stage);
+            ResetBattle(stage, settings);
             SaveAutomaticCheckpoint();
+        }
+
+        void RestartCurrentStage()
+        {
+            StartStage(battle.StageIndex, battle.Arena == null ? null : battle.Arena.Settings);
         }
 
         void SaveAutomaticCheckpoint()
         {
-            if (battle.Phase == Phase.Won) RememberStageProgress(battle.StageIndex + 1);
+            if (battle.Phase == Phase.Won && !battle.IsSkirmish) RememberStageProgress(battle.StageIndex + 1);
             if (!SaveCurrent(SaveSlot.Automatic, waveCheckpoint: true)) return;
             saveStatus = "";
             saveStatusError = false;
@@ -128,7 +133,8 @@ namespace Qingxi
         {
             defeatCheckpoints.Clear();
             defeatCheckpoints.AddRange(saves.ListCheckpoints(campaignId, battle.StageIndex));
-            defeatSelection = defeatCheckpoints.FindLastIndex(checkpoint => checkpoint.Info.Wave < battle.Wave);
+            int latestSafePoint = battle.IsSkirmish ? battle.Wave : battle.Wave - 1;
+            defeatSelection = defeatCheckpoints.FindLastIndex(checkpoint => checkpoint.Info.Wave <= latestSafePoint);
             if (defeatSelection < 0 && defeatCheckpoints.Count > 0) defeatSelection = 0;
         }
 
@@ -142,7 +148,18 @@ namespace Qingxi
         {
             RestoreCampaign(checkpoint.Save, false);
             if (battle.Wave == 0) storyOpen = false;
-            ShowSaveStatus(battle.Wave == 0 ? "已回到首波备战起点。" : "已恢复第 " + battle.Wave + " 波结算进度。", false);
+            ShowSaveStatus(battle.IsSkirmish ? "已恢复「" + CheckpointName(checkpoint.Info) + "」进度。" :
+                battle.Wave == 0 ? "已回到首波备战起点。" : "已恢复第 " + battle.Wave + " 波结算进度。", false);
+        }
+
+        static string CheckpointName(SaveSlotInfo info)
+        {
+            if (info.Wave == 0) return "开局备战";
+            if (info.ArenaOpponents > 0)
+                return info.Phase == Phase.Won ? "已淘汰全部对手" : "已淘汰 " + info.Wave + " / " + info.ArenaOpponents + " 个阵营";
+            if (Battlefield.IsSkirmishStage(info.StageIndex))
+                return info.Phase == Phase.Won ? "攻破指挥所" : "攻破 " + info.Wave + " 处据点";
+            return "第 " + info.Wave + " 波结算" + (info.Phase == Phase.Won ? " · 通关" : "");
         }
 
         int DefeatRows { get { return Math.Max(1, (defeatCheckpoints.Count + DefeatColumns - 1) / DefeatColumns); } }
@@ -177,7 +194,7 @@ namespace Qingxi
             Art.Rect(g, Art.A(193, Art.Ink), 0, 0, ViewWidth, ViewHeight);
             Art.Plaque(g, panel.X, panel.Y, panel.Width, panel.Height, Art.Panel, Art.C(0x6f765e));
             Brand(g, 694, panel.Y + 17, 52);
-            CenterText(g, "议事堂失守", 720, panel.Y + 77, 39, Art.Paper, true);
+            CenterText(g, battle.Arena == null ? "议事堂失守" : "队伍战败", 720, panel.Y + 77, 39, Art.Paper, true);
             CenterText(g, "击退敌军  " + battle.Defeated + "      治疗归队  " + battle.Recovered + "      未能获救  " + battle.LostUnits,
                 720, panel.Y + 138, 16, Art.Amber, true);
             Label(g, "选择继续位置", 332, panel.Y + 183, 17, Art.Paper, true);
@@ -191,8 +208,7 @@ namespace Qingxi
                 bool chosen = i == defeatSelection;
                 Color edge = chosen ? Art.Amber : box.Contains(mouse) ? Art.Jade : Art.Edge;
                 Art.Plaque(g, box.X, box.Y, box.Width, box.Height, Art.C(chosen ? 0x344137 : 0x1a2c27), edge);
-                string title = info.Wave == 0 ? "开局备战" : "第 " + info.Wave + " 波结算";
-                if (info.Phase == Phase.Won) title += " · 已通关";
+                string title = CheckpointName(info);
                 Label(g, title, box.X + 13, box.Y + 7, 16, chosen ? Art.Amber : Art.Paper, true);
                 string details = Battle.EraName(info.Age) + "  ·  " + info.SavedUtc.ToLocalTime().ToString("MM-dd HH:mm");
                 if (info.Backup) details += "  ·  备份";
@@ -214,7 +230,7 @@ namespace Qingxi
                     return;
                 }
             if (DefeatContinueBox.Contains(mouse)) ContinueFromCheckpoint();
-            else if (DefeatFooterBox(0).Contains(mouse)) StartStage(battle.StageIndex);
+            else if (DefeatFooterBox(0).Contains(mouse)) RestartCurrentStage();
             else if (DefeatFooterBox(1).Contains(mouse)) guide = true;
             else if (DefeatFooterBox(2).Contains(mouse)) OpenMenu();
         }
@@ -224,7 +240,7 @@ namespace Qingxi
             switch (key)
             {
                 case Keys.Enter: ContinueFromCheckpoint(); break;
-                case Keys.R: StartStage(battle.StageIndex); break;
+                case Keys.R: RestartCurrentStage(); break;
                 case Keys.Escape: OpenMenu(); break;
                 case Keys.Left: MoveDefeatSelection(-1); break;
                 case Keys.Right: MoveDefeatSelection(1); break;
@@ -244,7 +260,7 @@ namespace Qingxi
         {
             battle = new Battle(save.Battle);
             UpdateTerrain();
-            RememberStageProgress(battle.StageIndex + (battle.Phase == Phase.Won ? 1 : 0));
+            if (!battle.IsSkirmish) RememberStageProgress(battle.StageIndex + (battle.Phase == Phase.Won ? 1 : 0));
             campaignId = save.CampaignId;
             defeatCheckpoints.Clear();
             menu = false;
@@ -259,6 +275,7 @@ namespace Qingxi
             dragging = false;
             ClearPan();
             ClearSelection();
+            zoom = ClampZoom(save.CameraZoom > 0 ? save.CameraZoom : 1);
             MoveCamera(save.Camera.X, save.Camera.Y);
             simulationDebt = 0;
             motionBlend = 1;
@@ -322,6 +339,7 @@ namespace Qingxi
             bool hasFiles = HasSlotFiles;
             Button(g, Begin, hasFiles ? "继续所选存档  ›" : "开始守夜  ›", true, !hasFiles || CanReadSlot(titleSlot));
             Button(g, MenuStages, "关卡选择", false);
+            Button(g, MenuSkirmish, "攻防对抗  ›", false);
             if (hasFiles) Button(g, MenuNew, "新战役", false);
             Button(g, hasFiles ? MenuSavedGuide : Guide, "操作指南", false);
             if (saveStatus.Length > 0) Label(g, saveStatus, 81, 633, 14, saveStatusError ? Art.Red : Art.Paper);
@@ -353,11 +371,15 @@ namespace Qingxi
             }
 
             string progress;
-            if (info.Phase == Phase.Won) progress = "第 " + info.Wave + " 波 · 已通关";
+            bool skirmish = Battlefield.IsSkirmishStage(info.StageIndex);
+            if (skirmish)
+                progress = info.Wave > 0 ? CheckpointName(info) : info.Phase == Phase.Ready ? "开局备战" : "交战中";
+            else if (info.Phase == Phase.Won) progress = "第 " + info.Wave + " 波 · 已通关";
             else if (info.Phase == Phase.Raid) progress = "第 " + info.Wave + " 波 · 交战中";
             else if (info.Wave == 0) progress = "第 1 波 · 备战";
             else progress = "第 " + Math.Min(Battlefield.Stages[info.StageIndex].Waves, info.Wave + 1) + " 波 · 备战";
-            Label(g, "第 " + (info.StageIndex + 1) + " 关 · " + progress + "  /  " + Battle.EraName(info.Age), box.X + 13, box.Y + 33, 12, Art.Paper);
+            string location = skirmish ? "对抗 · " + Battlefield.Stages[info.StageIndex].Name : "第 " + (info.StageIndex + 1) + " 关";
+            Label(g, location + " · " + progress + "  /  " + Battle.EraName(info.Age), box.X + 13, box.Y + 33, 12, Art.Paper);
             string time = info.SavedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
             Label(g, time, box.Right - 13 - Measure(g, time, 12), box.Y + 33, 12, Art.Muted);
         }
@@ -379,6 +401,7 @@ namespace Qingxi
                 }
             if (Begin.Contains(mouse)) ContinueTitle();
             else if (MenuStages.Contains(mouse)) OpenStagePicker();
+            else if (MenuSkirmish.Contains(mouse)) { OpenStagePicker(); ChooseStagePage(true); }
             else if (HasSlotFiles && MenuNew.Contains(mouse)) StartCampaign();
             else if ((HasSlotFiles ? MenuSavedGuide : Guide).Contains(mouse)) guide = true;
         }

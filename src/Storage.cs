@@ -13,7 +13,7 @@ namespace Qingxi
         {
             int count = 0;
             foreach (Building building in Buildings)
-                if (building.Type == type && building.Alive && building.Ready) count++;
+                if (!building.Enemy && building.Type == type && building.Alive && building.Ready) count++;
             return count;
         }
 
@@ -31,7 +31,7 @@ namespace Qingxi
             float best = DistanceSquared(Hall.Pos, point);
             foreach (Building building in Buildings)
             {
-                if (building.Type != BuildingType.Warehouse || !building.Alive || !building.Ready) continue;
+                if (building.Enemy || building.Type != BuildingType.Warehouse || !building.Alive || !building.Ready) continue;
                 float distance = DistanceSquared(building.Pos, point);
                 if (distance >= best) continue;
                 best = distance;

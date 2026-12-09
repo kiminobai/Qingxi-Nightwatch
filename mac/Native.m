@@ -88,10 +88,14 @@ static NSCursor *gameCursor(void) {
 - (void)scrollWheel:(NSEvent *)e {
     if (e.momentumPhase != NSEventPhaseNone) return;
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+    if (!e.hasPreciseScrollingDeltas || (e.modifierFlags & NSEventModifierFlagControl)) {
+        CGFloat steps = e.scrollingDeltaY / (e.hasPreciseScrollingDeltas ? 24 : 1);
+        dispatch(13, (int)floor(p.x), (int)floor(p.y), (int)lrint(steps * 256), 0, NULL);
+        return;
+    }
     // Keep sub-point trackpad motion across the integer event bridge.
-    CGFloat scale = e.hasPreciseScrollingDeltas ? 256 : 24 * 256;
     dispatch(12, (int)floor(p.x), (int)floor(p.y),
-        (int)lrint(e.scrollingDeltaX * scale), (int)lrint(e.scrollingDeltaY * scale), NULL);
+        (int)lrint(e.scrollingDeltaX * 256), (int)lrint(e.scrollingDeltaY * 256), NULL);
 }
 - (void)mouseExited:(NSEvent *)e { dispatch(5, 0, 0, 0, 0, NULL); }
 @end

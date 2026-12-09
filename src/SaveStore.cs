@@ -34,6 +34,8 @@ namespace Qingxi
         [DataMember(EmitDefaultValue = false)] public WaveBattleReport WaveSevenReport;
         [DataMember(EmitDefaultValue = false)] public int MapRevision;
         [DataMember(EmitDefaultValue = false)] public int StageIndex;
+        [DataMember(EmitDefaultValue = false)] public RivalBase Rival;
+        [DataMember(EmitDefaultValue = false)] public ArenaMatch Arena;
     }
 
     [DataContract]
@@ -48,6 +50,7 @@ namespace Qingxi
         [DataMember(IsRequired = true)] public int[] SquadAssignedAt;
         [DataMember] public int SquadAssignment, ActiveSquad, SeenChapter, CommandTab;
         [DataMember] public PointF Camera;
+        [DataMember(EmitDefaultValue = false)] public float CameraZoom;
         [DataMember] public bool StoryOpen;
         [DataMember(EmitDefaultValue = false)] public bool WaveReportOpen;
         [DataMember] public List<Unit> Selection;
@@ -65,7 +68,7 @@ namespace Qingxi
     struct SaveSlotInfo
     {
         public SaveSlotState State;
-        public int Wave, StageIndex;
+        public int Wave, StageIndex, ArenaOpponents;
         public Guid CampaignId;
         public Era Age;
         public Phase Phase;
@@ -120,13 +123,13 @@ namespace Qingxi
 
         public int ReadStageProgress(IEnumerable<SaveSlotInfo> slots)
         {
-            int stageCount = Battlefield.Stages.Length;
+            int stageCount = Battlefield.CampaignStages;
             int cleared = 0;
             for (int i = stageCount; i > 0; i--)
                 if (File.Exists(StageProgressPath(i))) { cleared = i; break; }
 
             foreach (SaveSlotInfo slot in slots)
-                if (slot.State == SaveSlotState.Ready)
+                if (slot.State == SaveSlotState.Ready && slot.StageIndex < stageCount)
                     cleared = Math.Max(cleared, slot.StageIndex + (slot.Phase == Phase.Won ? 1 : 0));
 
             if (cleared == stageCount || !Directory.Exists(HistoryDirectory)) return cleared;
@@ -158,7 +161,7 @@ namespace Qingxi
 
         public void RecordStageProgress(int cleared)
         {
-            if (cleared <= 0 || cleared > Battlefield.Stages.Length) return;
+            if (cleared <= 0 || cleared > Battlefield.CampaignStages) return;
             string path = StageProgressPath(cleared);
             if (File.Exists(path)) return;
             Directory.CreateDirectory(ProgressDirectory);
@@ -423,8 +426,9 @@ namespace Qingxi
                     bool legacyWave = name == "自动存档-波次" && battle.Wave > 0;
                     bool oldSettlement = save.CampaignId == Guid.Empty && battle.Phase == Phase.Ready &&
                         battle.Wave > 0 && battle.Countdown == Battle.WaveBreakSeconds;
+                    bool skirmishObjective = Battlefield.IsSkirmishStage(battle.StageIndex) && battle.Phase == Phase.Raid && battle.Wave > 0;
                     if ((!save.WaveCheckpoint && !legacyOpening && !legacyWave && !oldSettlement) ||
-                        (battle.Phase != Phase.Ready && battle.Phase != Phase.Won)) return null;
+                        (battle.Phase != Phase.Ready && battle.Phase != Phase.Won && !skirmishObjective)) return null;
                 }
                 return new SavedCheckpoint { Save = save, Info = Describe(save, path, backup, false) };
             }
@@ -465,6 +469,7 @@ namespace Qingxi
             {
                 State = SaveSlotState.Ready, Wave = save.Battle.Wave, StageIndex = save.Battle.StageIndex, Age = save.Battle.Age, Phase = save.Battle.Phase,
                 CampaignId = save.CampaignId,
+                ArenaOpponents = save.Battle.Arena == null ? 0 : save.Battle.Arena.Settings.HostileAiCount,
                 SavedUtc = save.SavedUtc == default(DateTime) ? File.GetLastWriteTimeUtc(path) : save.SavedUtc.ToUniversalTime(),
                 Backup = backup, Legacy = legacy
             };
@@ -488,7 +493,7 @@ namespace Qingxi
         static void Check(CampaignSave save)
         {
             if (save == null || save.Version != 1 || save.Battle == null || save.Squads == null || save.Squads.Length != 10 ||
-                save.SquadAssignedAt == null || save.SquadAssignedAt.Length != 10 || !ValidPoint(save.Camera))
+                save.SquadAssignedAt == null || save.SquadAssignedAt.Length != 10 || !ValidPoint(save.Camera) || !Finite(save.CameraZoom))
                 throw new InvalidDataException("存档格式无效或版本不受支持。");
 
             SavedBattle state = save.Battle;
@@ -496,8 +501,10 @@ namespace Qingxi
             int finalWave = Battlefield.Stages[state.StageIndex].Waves;
             if (state.Units == null || state.Buildings == null || state.Deposits == null || state.Construction == null ||
                 state.GroundEquipment == null || state.Effects == null || state.Log == null || state.Reinforcements == null ||
-                state.Bank == null || state.Bank.Length != 3 || state.Technologies == null || state.Technologies.Length != 6 ||
-                state.Hall == null || state.Hall.Type != BuildingType.Hall || !state.Hall.Alive || !state.Buildings.Contains(state.Hall) ||
+                state.Bank == null || state.Bank.Length != 3 || state.Technologies == null ||
+                (state.Technologies.Length != Battle.LegacyTechnologyCount && state.Technologies.Length != Battle.TechnologyCount) ||
+                state.Hall == null || state.Hall.Enemy || state.Hall.Type != BuildingType.Hall || !state.Buildings.Contains(state.Hall) ||
+                (state.Arena == null && !state.Hall.Alive) ||
                 state.Wave < 0 || state.Wave > finalWave ||
                 (state.Phase != Phase.Ready && state.Phase != Phase.Raid &&
                     !(state.Phase == Phase.Won && state.Wave == finalWave && state.Reinforcements.Length == 0)) ||
@@ -505,18 +512,35 @@ namespace Qingxi
                 state.RandomDraws < 0 || state.RandomDraws > 1000000)
                 throw new InvalidDataException("战役状态不完整。");
 
+            RivalBase rival = state.Rival;
+            if (state.Arena != null)
+            {
+                if (!Battlefield.IsSkirmishStage(state.StageIndex) || rival != null || !ValidArena(state))
+                    throw new InvalidDataException("多阵营对抗存档无效。");
+            }
+            else if (Battlefield.IsSkirmishStage(state.StageIndex))
+            {
+                if (!ValidRival(state, rival, 1) || rival.Headquarters.Alive == (state.Phase == Phase.Won))
+                    throw new InvalidDataException("对抗存档无效。");
+            }
+            else if (rival != null) throw new InvalidDataException("本关没有敌军基地。");
+
             WaveBattleReport report = state.WaveSevenReport;
             if (report != null && (state.StageIndex != 0 || state.Wave < Battle.ReportedWave || report.HallDamage == null ||
                 report.HallDamage.Length != Battle.Entrances.Length + 1 || !Finite(report.Started) || !Finite(report.Duration)))
                 throw new InvalidDataException("第七波战报无效。");
 
             foreach (Unit unit in state.Units)
-                if (unit == null || !ValidPoint(unit.Pos) || !ValidPoint(unit.TargetPoint) || !ValidPoint(unit.Anchor) ||
-                    ((unit.Job == Job.Gather || unit.Job == Job.Replant) && !(unit.Target is Deposit)))
+                if (unit == null || !ValidFactionSide(state, unit.Enemy, unit.FactionSide) ||
+                    !ValidPoint(unit.Pos) || !ValidPoint(unit.TargetPoint) || !ValidPoint(unit.Anchor) ||
+                    ((unit.Job == Job.Gather || unit.Job == Job.Replant) && !(unit.Target is Deposit)) ||
+                    (unit.Job == Job.Repair && (unit.Role != Role.Engineer || !(unit.Target is Building) ||
+                        !state.Buildings.Contains((Building)unit.Target))))
                     throw new InvalidDataException("单位状态无效。");
             foreach (Building building in state.Buildings)
             {
-                if (building == null || building.Training == null || !ValidPoint(building.Pos) || !Finite(building.Radius) ||
+                if (building == null || !ValidFactionSide(state, building.Enemy, building.FactionSide) ||
+                    building.Training == null || !ValidPoint(building.Pos) || !Finite(building.Radius) ||
                     (building.Rally.HasValue && !ValidPoint(building.Rally.Value))) throw new InvalidDataException("建筑状态无效。");
                 foreach (TrainingOrder item in building.Training)
                     if (item == null || !Finite(item.Elapsed) || !Battle.UsesTrainingQueue(item.Role) || Battle.RecruitAt(item.Role) != building.Type)
@@ -531,6 +555,57 @@ namespace Qingxi
         }
 
         static bool ValidPoint(PointF point) { return Finite(point.X) && Finite(point.Y); }
+        static bool ValidArena(SavedBattle state)
+        {
+            ArenaMatch arena = state.Arena;
+            ArenaSettings settings = arena.Settings;
+            if (settings == null || settings.Player < 0 || settings.Player >= ArenaSettings.Slots ||
+                settings.Opponents == null || settings.Opponents.Length != ArenaSettings.Slots ||
+                settings.Opponents[settings.Player] != AiDifficulty.Off ||
+                (settings.Teams != null && (settings.Teams.Length != ArenaSettings.Slots ||
+                    Array.Exists(settings.Teams, team => team < 0 || team >= ArenaSettings.TeamNames.Length))) ||
+                settings.HostileAiCount == 0 || arena.PlayerEliminated == state.Hall.Alive ||
+                arena.Rivals == null || arena.Rivals.Length != ArenaSettings.Slots || state.Reinforcements.Length != 0) return false;
+
+            int hostileAlive = 0;
+            bool teamAlive = state.Hall.Alive;
+            for (int slot = 0; slot < ArenaSettings.Slots; slot++)
+            {
+                AiDifficulty level = settings.Opponents[slot];
+                RivalBase opponent = arena.Rivals[slot];
+                if (level == AiDifficulty.Off)
+                {
+                    if (opponent != null) return false;
+                    continue;
+                }
+                if (level < AiDifficulty.Easy || level > AiDifficulty.Hard || !ValidRival(state, opponent, slot + 1) ||
+                    opponent.Eliminated == opponent.Headquarters.Alive) return false;
+                if (!opponent.Headquarters.Alive) continue;
+                if (settings.AreHostile(settings.Player, slot)) hostileAlive++;
+                else teamAlive = true;
+            }
+            return teamAlive && (state.Phase == Phase.Won ? hostileAlive == 0 :
+                hostileAlive > 0 && state.Wave == settings.HostileAiCount - hostileAlive);
+        }
+
+        static bool ValidFactionSide(SavedBattle state, bool enemy, int side)
+        {
+            if (!enemy || state.Arena == null) return side == 0;
+            return side > 0 && side <= ArenaSettings.Slots && state.Arena.Rivals[side - 1] != null;
+        }
+
+        static bool ValidRival(SavedBattle state, RivalBase rival, int side)
+        {
+            return rival != null && ValidRivalBuilding(state, rival.Headquarters, BuildingType.Hall, side) &&
+                ValidRivalBuilding(state, rival.Warehouse, BuildingType.Warehouse, side) &&
+                ValidRivalBuilding(state, rival.Barracks, BuildingType.Barracks, side) && Finite(rival.Supply) &&
+                Finite(rival.NextTraining) && Finite(rival.NextRaid) && Finite(rival.NextDefenseCheck) && rival.Raids >= 0 && rival.Recruited >= 0;
+        }
+
+        static bool ValidRivalBuilding(SavedBattle state, Building building, BuildingType type, int side)
+        {
+            return building != null && building.Side == side && building.Type == type && state.Buildings.Contains(building);
+        }
         static bool Finite(float value) { return !float.IsNaN(value) && !float.IsInfinity(value); }
 
         public static bool IsSaveError(Exception error)
@@ -552,13 +627,15 @@ namespace Qingxi
                 ResearchProgress = ResearchProgress, NoticeTime = NoticeTime, Notice = Notice, Wave = Wave, Gathered = Gathered,
                 Built = Built, Recovered = Recovered, Defeated = Defeated, LostUnits = LostUnits, FarmFood = FarmFood, Equipped = Equipped,
                 Spawned = spawned, Serial = serial, RandomDraws = randomDraws, WaveSevenReport = WaveSevenReport, MapRevision = MapRevision,
-                StageIndex = StageIndex
+                StageIndex = StageIndex, Rival = Rival, Arena = Arena
             };
         }
 
         public Battle(SavedBattle saved)
         {
             StageIndex = saved.StageIndex;
+            Rival = saved.Rival;
+            Arena = saved.Arena;
             Units.AddRange(saved.Units);
             Buildings.AddRange(saved.Buildings);
             Deposits.AddRange(saved.Deposits);
@@ -569,7 +646,7 @@ namespace Qingxi
             Log.AddRange(saved.Log);
             Hall = saved.Hall;
             foreach (Role role in saved.Reinforcements) reinforcements.Enqueue(role);
-            Array.Copy(saved.Technologies, technologies, technologies.Length);
+            Array.Copy(saved.Technologies, technologies, saved.Technologies.Length);
             Array.Copy(saved.Bank, Bank, Bank.Length);
             Phase = saved.Phase;
             Age = saved.Age;

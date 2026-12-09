@@ -87,6 +87,10 @@ namespace Qingxi
                     Line(g, c, 1.5f, 2, 10, 22, 10); Line(g, c, 1.5f, 2, 17, 22, 17);
                     for (int i = 3; i < 22; i += 5) Poly(g, c, i, 20, i, 7, i + 1.6f, 4, i + 3.2f, 7, i + 3.2f, 20);
                     break;
+                case "repair":
+                    Line(g, c, 2.8f, 6, 20, 15, 9);
+                    Poly(g, c, 8, 5, 13, 2, 21, 9, 17, 13);
+                    break;
                 case "guard":
                     Poly(g, c, 12, 3, 21, 6, 20, 14, 17, 19, 12, 22, 7, 19, 4, 14, 3, 6); Line(g, Ink, 1.2f, 12, 6, 12, 18); Line(g, Ink, 1.2f, 7, 11, 17, 11); break;
                 case "archer":
@@ -124,35 +128,36 @@ namespace Qingxi
 
         public static Bitmap Terrain(Battlefield field)
         {
-            var bitmap = new Bitmap(Battle.Width, Battle.Height, PixelFormat.Format32bppPArgb);
+            var bitmap = new Bitmap(field.Width, field.Height, PixelFormat.Format32bppPArgb);
             using (Graphics g = Graphics.FromImage(bitmap))
             {
                 Setup(g);
                 var r = new Random(285);
                 Color soil = field.HasRiver ? C(0x354b3a) : C(0x4a463f);
-                Gradient(g, soil, field.HasRiver ? C(0x586449) : C(0x66604a), 0, 0, Battle.Width, Battle.Height, 72);
+                Gradient(g, soil, field.HasRiver ? C(0x586449) : C(0x66604a), 0, 0, field.Width, field.Height, 72);
                 for (int i = 0; i < 200; i++)
                 {
-                    float x = r.Next(-100, Battle.Width), y = r.Next(-30, Battle.Height), w = r.Next(65, 240);
+                    float x = r.Next(-100, field.Width), y = r.Next(-30, field.Height), w = r.Next(65, 240);
                     Oval(g, A(r.Next(6, 16), i % 2 == 0 ? C(0xa1a875) : C(0x0d2b28)), x, y, w, w * .46f);
                 }
                 for (int i = 0; i < 6; i++)
                 {
                     float y = 16 + i * 18;
-                    var bank = new[] { new PointF(618 + i * 27, -10), new PointF(714 + i * 19, y), new PointF(809 + i * 18, y + 24), new PointF(922 + 12 * i, y + 26), new PointF(1132, y + 46), new PointF(Battle.Width + 2, y + 70) };
+                    var bank = new[] { new PointF(618 + i * 27, -10), new PointF(714 + i * 19, y), new PointF(809 + i * 18, y + 24), new PointF(922 + 12 * i, y + 26), new PointF(1132, y + 46), new PointF(field.Width + 2, y + 70) };
                     Curve(g, A(50, C(0x26372d)), 8, bank);
                     for (int j = 0; j < bank.Length; j++) bank[j].Y -= 4;
                     Curve(g, A(55, C(0x98a171)), 1.7f, bank);
                 }
                 for (int i = 0; i < 5; i++)
                 {
-                    float y = Battle.Height - 60 + i * 14;
-                    Curve(g, A(59, C(0x2b3e33)), 13, new PointF(270, y + 30), new PointF(438, y - 25), new PointF(582, y - 12), new PointF(709, y - 45), new PointF(842, y - 30), new PointF(998, y + 25), new PointF(1220, y + 17), new PointF(Battle.Width + 2, y - 6));
-                    Curve(g, A(48, C(0xa9a678)), 1.9f, new PointF(270, y + 24), new PointF(438, y - 31), new PointF(582, y - 18), new PointF(709, y - 51), new PointF(842, y - 36), new PointF(998, y + 19), new PointF(1220, y + 11), new PointF(Battle.Width + 2, y - 12));
+                    float y = field.Height - 60 + i * 14;
+                    Curve(g, A(59, C(0x2b3e33)), 13, new PointF(270, y + 30), new PointF(438, y - 25), new PointF(582, y - 12), new PointF(709, y - 45), new PointF(842, y - 30), new PointF(998, y + 25), new PointF(1220, y + 17), new PointF(field.Width + 2, y - 6));
+                    Curve(g, A(48, C(0xa9a678)), 1.9f, new PointF(270, y + 24), new PointF(438, y - 31), new PointF(582, y - 18), new PointF(709, y - 51), new PointF(842, y - 36), new PointF(998, y + 19), new PointF(1220, y + 11), new PointF(field.Width + 2, y - 12));
                 }
-                for (int i = 0; i < 5000; i++)
+                int texturePoints = field.FactionStarts == null ? 5000 : 9000;
+                for (int i = 0; i < texturePoints; i++)
                 {
-                    int x = r.Next(Battle.Width), y = r.Next(Battle.Height);
+                    int x = r.Next(field.Width), y = r.Next(field.Height);
                     Color c = A(r.Next(22, 73), i % 3 == 0 ? C(0xb0ac71) : i % 3 == 1 ? C(0x182e2a) : C(0x7b9564));
                     float w = r.Next(1, 7);
                     if (i % 5 == 0) Line(g, c, 1, x, y, x + w * .45f, y - w);
@@ -165,9 +170,9 @@ namespace Qingxi
                 }
                 DrawRiver(g, r, field);
                 float[][] roads = {
-                    new float[] { 232,174, 318,192, 383,222, 469,310, 550,308, 663,299, 756,306, 841,291, 966,265, 1095,253, 1228,264, 1401,251, 1520,259, Battle.Width + 10,254 },
+                    new float[] { 232,174, 318,192, 383,222, 469,310, 550,308, 663,299, 756,306, 841,291, 966,265, 1095,253, 1228,264, 1401,251, 1520,259, field.Width + 10,254 },
                     new float[] { 550,-15, 549,53, 560,129, 562,206, 549,268, 550,309 },
-                    new float[] { 526,310, 554,356, 617,386, 708,404, 805,477, 905,509, 1009,533, 1100,551, 1190,601, 1267,661, 1394,706, 1510,770, Battle.Width + 10, Battle.Entrances[2].Y + 4 },
+                    new float[] { 526,310, 554,356, 617,386, 708,404, 805,477, 905,509, 1009,533, 1100,551, 1190,601, 1267,661, 1394,706, 1510,770, field.Width + 10, Battle.Entrances[2].Y + 4 },
                     new float[] { 133,484, 263,486, 363,469, 437,419, 460,372, 471,311 },
                     new float[] { 471,311, 452,265, 435,197, 406,154, 393,74, 404,-13 },
                     new float[] { 548,354, 542,432, 554,513, 583,596, 614,674, 655,726, 758,766, 882,748, 970,707, 1093,686, 1267,661 },
@@ -206,17 +211,18 @@ namespace Qingxi
                     float x = 635 + i * 23, y = r.Next(7, 49) + (x > 980 ? 25 : 0);
                     Tree(g, x, y, r.Next(45, 78) / 100f, true, i % 3);
                 }
-                for (int i = 0; i < 28; i++) Tree(g, 293 + i * 41, r.Next(Battle.Height - 52, Battle.Height + 3), r.Next(54, 82) / 100f, i % 5 != 0, i % 3);
+                for (int i = 0; i < 28; i++) Tree(g, 293 + i * 41, r.Next(field.Height - 52, field.Height + 3), r.Next(54, 82) / 100f, i % 5 != 0, i % 3);
                 for (int i = 0; i < 10; i++) Tree(g, 1140 + i * 24, 554 - i * 16, r.Next(38, 65) / 100f, i % 3 != 0, i % 3);
                 for (int i = 0; i < 69; i++)
                 {
-                    int x = r.Next(257, Battle.Width - 20), y = r.Next(60, Battle.Height - 55);
+                    int x = r.Next(257, field.Width - 20), y = r.Next(60, field.Height - 55);
                     if (y > 194 && y < 425 && x > 308 && x < 916) continue;
                     if (Math.Abs(x - 550) < 55 || x > 939 && y > 223 && y < 296) continue;
                     for (int k = 0; k < 3; k++) Line(g, A(130, C(k == 1 ? 0x9c9f69 : 0x899065)), 1, x + k * 2, y, x + k * 4 - 1, y - r.Next(3, 8));
                 }
-                Gradient(g, A(60, Ink), A(0, Ink), 0, 0, Battle.Width, 102, 90);
-                Gradient(g, A(0, Ink), A(62, Ink), 0, Battle.Height - 88, Battle.Width, 88, 90);
+                if (field.FactionStarts != null) DrawArenaRoads(g, field);
+                Gradient(g, A(60, Ink), A(0, Ink), 0, 0, field.Width, 102, 90);
+                Gradient(g, A(0, Ink), A(62, Ink), 0, field.Height - 88, field.Width, 88, 90);
             }
             return bitmap;
         }
@@ -227,8 +233,10 @@ namespace Qingxi
             for (int i = 0; i < field.Passes.Length; i++)
             {
                 PointF pass = field.Passes[i];
-                PointF[] path = { field.Hall, Battle.Plus(pass, -275, i == 0 ? 50 : -46), Battle.Plus(pass, -96, 0),
-                    pass, Battle.Plus(pass, 126, 0), Battle.Plus(pass, 317, i == 0 ? -25 : 34), field.Entrances[i] };
+                PointF start = i == 2 ? field.FactionStarts[2] : field.Hall;
+                PointF end = field.FactionStarts == null ? field.Entrances[i] : field.FactionStarts[i == 0 ? 1 : 3];
+                PointF[] path = { start, Battle.Plus(pass, -275, i == 0 ? 50 : -46), Battle.Plus(pass, -96, 0),
+                    pass, Battle.Plus(pass, 126, 0), Battle.Plus(pass, 317, i == 0 ? -25 : 34), end };
                 Curve(g, C(0x59553e), 46, path);
                 Curve(g, C(0x938365), 32, path);
                 Curve(g, A(100, C(0xc7a878)), 13, path);
@@ -248,20 +256,39 @@ namespace Qingxi
                         Rock(g, x, y, random.Next(85, 220) / 100f);
                     }
             }
+            if (field.FactionStarts != null) DrawArenaRoads(g, field);
             for (int i = 0; i < 95; i++)
             {
-                var p = new PointF(random.Next(Battle.Width), i < 50 ? random.Next(10, 81) : random.Next(Battle.Height - 76, Battle.Height));
+                var p = new PointF(random.Next(field.Width), i < 50 ? random.Next(10, 81) : random.Next(field.Height - 76, field.Height));
                 if (!field.Blocks(p)) Tree(g, p.X, p.Y, random.Next(50, 101) / 100f, true, i % 3);
             }
-            Gradient(g, A(64, Ink), A(0, Ink), 0, 0, Battle.Width, 108, 90);
-            Gradient(g, A(0, Ink), A(64, Ink), 0, Battle.Height - 84, Battle.Width, 84, 90);
+            Gradient(g, A(64, Ink), A(0, Ink), 0, 0, field.Width, 108, 90);
+            Gradient(g, A(0, Ink), A(64, Ink), 0, field.Height - 84, field.Width, 84, 90);
+        }
+
+        static void DrawArenaRoads(Graphics g, Battlefield field)
+        {
+            PointF[] starts = field.FactionStarts;
+            for (int bank = 0; bank < 2; bank++)
+            {
+                PointF top = starts[bank], bottom = starts[bank + 2];
+                PointF[] path = { top, Battle.Plus(top, 62, 220), Battle.Plus(bottom, 64, -248), bottom };
+                Curve(g, C(0x59553e), 38, path);
+                Curve(g, C(0x8c8059), 25, path);
+            }
+            if (field.Classic)
+            {
+                PointF[] path = { starts[2], new PointF(722, 1148), new PointF(1172, 1064), new PointF(1530, 1134), starts[3] };
+                Curve(g, C(0x59553e), 38, path);
+                Curve(g, C(0x8c8059), 25, path);
+            }
         }
 
         static void DrawRiver(Graphics g, Random random, Battlefield field)
         {
             for (int band = 0; band < 5; band++)
             {
-                int samples = (Battle.Height + 19) / 20 + 1;
+                int samples = (field.Height + 19) / 20 + 1;
                 float[] xy = new float[samples * 4];
                 for (int i = 0; i < samples; i++)
                 {
@@ -278,7 +305,7 @@ namespace Qingxi
             }
             for (int i = 0; i < 430; i++)
             {
-                float y = random.Next(Battle.Height), offset = random.Next(-52, 54), x = field.RiverCenter(y) + offset;
+                float y = random.Next(field.Height), offset = random.Next(-52, 54), x = field.RiverCenter(y) + offset;
                 Color c = A(random.Next(20, 86), Math.Abs(offset) > 39 ? C(0xb0c1a2) : i % 3 == 0 ? C(0x9fc3b4) : C(0x75a399));
                 float l = random.Next(3, 21);
                 Line(g, c, 1, x - l / 2, y, x + l / 2, y - 1);
@@ -418,7 +445,7 @@ namespace Qingxi
             switch (b.Type)
             {
                 case BuildingType.Hall:
-                    House(g, 1.28f, C(0x507675), C(0xe0ba79));
+                    House(g, 1.28f, b.Enemy ? C(0x8e5345) : C(0x507675), C(0xe0ba79));
                     Line(g, C(0x4b3e30), 2, -6, -63, -6, -80);
                     Poly(g, C(0xd9985c), -5, -79, 13, -78, 10, -73, 13, -68, -5, -70);
                     break;
@@ -428,9 +455,9 @@ namespace Qingxi
                     Icon(g, "plus", 8, -24, 13, C(0xbdeab7));
                     break;
                 case BuildingType.Barracks:
-                    House(g, 1.03f, C(0x927456), C(0xecc889));
+                    House(g, 1.03f, b.Enemy ? C(0x8e5345) : C(0x927456), C(0xecc889));
                     Line(g, C(0x4c3e31), 2, 33, 8, 33, -41);
-                    Poly(g, C(0x4b8279), 34, -41, 50, -40, 46, -25, 34, -27);
+                    Poly(g, b.Enemy ? Red : C(0x4b8279), 34, -41, 50, -40, 46, -25, 34, -27);
                     break;
                 case BuildingType.Tower: Tower(g); break;
                 case BuildingType.Wall: Wall(g); break;
@@ -439,7 +466,7 @@ namespace Qingxi
                 case BuildingType.Quarry: Quarry(g); break;
                 case BuildingType.Pulse: PulseTower(g); break;
                 case BuildingType.Warehouse:
-                    House(g, .85f, C(0x636f5d), C(0xefc18b));
+                    House(g, .85f, b.Enemy ? C(0x8e5345) : C(0x636f5d), C(0xefc18b));
                     for (int i = 0; i < 3; i++)
                     {
                         Rect(g, C(0x96704c), 5 + i * 9, -2 - i % 2 * 7, 10, 9);
@@ -452,6 +479,11 @@ namespace Qingxi
                     Line(g, C(0x624939), 2, -26, 8, -26, 13);
                     Line(g, C(0x624939), 2, -11, 8, -11, 13);
                     break;
+            }
+            if (b.Enemy && b.Type != BuildingType.Barracks)
+            {
+                Line(g, C(0x4c3e31), 2, 25, 3, 25, -40);
+                Poly(g, Red, 25, -40, 42, -38, 38, -25, 25, -27);
             }
             g.Restore(s);
         }
@@ -624,6 +656,7 @@ namespace Qingxi
             Color cloth = u.Enemy ? C(0xb0604e) : u.Role == Role.Worker ? C(0xccad6d) : u.Role == Role.Medic ? C(0xd2e4bc) : u.Role == Role.Archer ? C(0x79bda3) : C(0x63aaa0);
             if (u.Role == Role.Pikeman) cloth = C(0xc4ad75);
             if (u.Role == Role.Crossbowman) cloth = C(0x91afd2);
+            if (u.Role == Role.Engineer) cloth = C(0xd2a15d);
             if (!u.Enemy && u.EquipmentEra > 0)
                 cloth = Blend(cloth, u.EquipmentEra == 1 ? C(0xccbb76) : u.EquipmentEra == 2 ? C(0x9eb3dc) : C(0x94eaff), .55f);
             if (u.Down)
@@ -677,6 +710,13 @@ namespace Qingxi
                 Rect(g, C(0x35564b), 5, -18, 10, 10);
                 Rect(g, C(0xa7e6c9), 9, -17, 2, 8);
                 Rect(g, C(0xa7e6c9), 6, -14, 8, 2);
+            }
+            else if (u.Role == Role.Engineer)
+            {
+                Rect(g, C(0x795637), -11, -17, 7, 8);
+                float hammerY = -25 + u.Swing * 42;
+                Line(g, C(0xb98c5c), 2.5f, 6, -11, 14, hammerY + 3);
+                Line(g, C(0xe0d8c2), 4, 10, hammerY - 2, 18, hammerY + 3);
             }
             else if (u.Role == Role.Pikeman)
             {

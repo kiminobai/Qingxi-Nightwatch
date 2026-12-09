@@ -39,7 +39,7 @@ namespace Qingxi
                 case GearKind.Blade: return unit.Role == Role.Guard || unit.Role == Role.Pikeman;
                 case GearKind.Bow: return unit.Role == Role.Archer || unit.Role == Role.Crossbowman;
                 case GearKind.Kit: return unit.Role == Role.Medic;
-                default: return Battle.IsSoldier(unit.Role) || unit.Role == Role.Medic;
+                default: return Battle.IsSoldier(unit.Role) || unit.Role == Role.Medic || unit.Role == Role.Engineer;
             }
         }
     }
@@ -59,7 +59,7 @@ namespace Qingxi
         public readonly List<ConstructionOrder> Construction = new List<ConstructionOrder>();
         public readonly List<Equipment> GroundEquipment = new List<Equipment>();
         public Era Age { get; private set; }
-        public int Chapter { get { return StageIndex == 0 ? Math.Min(3, Cleared / 2) : Math.Min(1, Cleared / 2); } }
+        public int Chapter { get { return IsSkirmish ? 0 : StageIndex == 0 ? Math.Min(3, Cleared / 2) : Math.Min(1, Cleared / 2); } }
         public int Equipped { get; private set; }
 
         public static string EraName(Era era)
@@ -85,6 +85,7 @@ namespace Qingxi
 
         public bool QueueConstruction(BuildingType type)
         {
+            if (PlayerEliminated) return false;
             if (type == BuildingType.Hall || !Hall.Alive || Phase == Phase.Won || Phase == Phase.Lost) return false;
             if (!BuildingUnlocked(type)) { Alert("脉冲塔需要未来时代"); return false; }
             if (Construction.Count >= ConstructionLimit) { Alert("建筑队列已满，先放置或取消一项"); return false; }

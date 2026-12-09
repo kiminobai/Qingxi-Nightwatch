@@ -41,11 +41,11 @@ namespace Qingxi
         public void Draw(Graphics g, Building building, PointF position)
         {
             int stage = !building.Alive ? 0 : building.Ready ? 9 + (int)building.Crop : 1 + (int)(building.Progress * 8);
-            int key = (int)building.Type * 12 + stage;
+            int key = ((int)building.Type * 12 + stage) * 2 + (building.Enemy ? 1 : 0);
             Bitmap sprite;
             if (!buildings.TryGetValue(key, out sprite))
             {
-                var appearance = new Building { Type = building.Type, Radius = building.Radius, Hp = stage == 0 ? 0 : 1, Progress = stage >= 9 ? 1 : Math.Max(0, (stage - 1) / 8f), Crop = building.Crop };
+                var appearance = new Building { Type = building.Type, Radius = building.Radius, Hp = stage == 0 ? 0 : 1, Progress = stage >= 9 ? 1 : Math.Max(0, (stage - 1) / 8f), Crop = building.Crop, Enemy = building.Enemy };
                 sprite = Bake(136, 126, 65, 91, surface => Art.BuildingSprite(surface, appearance));
                 buildings.Add(key, sprite);
             }

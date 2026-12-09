@@ -9,7 +9,7 @@ namespace System.Windows.Forms
     {
         None = 0, Enter = 13, Escape = 27, Space = 32, PageUp = 33, PageDown = 34,
         Left = 37, Up, Right, Down, D0 = '0', D9 = '9',
-        A = 'A', B, C, E = 'E', F, G, H, I, J, L = 'L', M, N, Q = 'Q', R, S, T, U, V, W, X, Z = 'Z',
+        A = 'A', B, C, D, E, F, G, H, I, J, K, L, M, N, Q = 'Q', R, S, T, U, V, W, X, Z = 'Z',
         NumPad0 = 96, NumPad9 = 105, F1 = 112, F2, F3, F5 = 116, F9 = 120,
         KeyCode = 0xffff, Shift = 0x10000, Control = 0x20000, Alt = 0x40000, Modifiers = 0x70000
     }
@@ -176,6 +176,7 @@ namespace System.Windows.Forms
                     return closing.Cancel ? 1 : 0;
                 case 11: OnShown(EventArgs.Empty); break;
                 case 12: OnScroll(new Point(a, b), c / 256f, d / 256f); break;
+                case 13: OnWheelZoom(new Point(a, b), c / 256f); break;
             }
             return 0;
         }
@@ -189,6 +190,7 @@ namespace System.Windows.Forms
         protected virtual void OnMouseDown(MouseEventArgs e) { }
         protected virtual void OnMouseUp(MouseEventArgs e) { }
         protected virtual void OnScroll(Point location, float deltaX, float deltaY) { }
+        protected virtual void OnWheelZoom(Point location, float steps) { }
         protected virtual void OnMouseLeave(EventArgs e) { }
         protected virtual void OnMouseCaptureChanged(EventArgs e) { }
         protected virtual void OnDeactivate(EventArgs e) { }

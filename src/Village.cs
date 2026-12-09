@@ -6,7 +6,7 @@ using System.Runtime.Serialization;
 namespace Qingxi
 {
     enum CropStage { Empty, Growing, Ripe }
-    enum Tech { Cultivation, Ironwork, Medicine, Workshop, Industry, Future }
+    enum Tech { Cultivation, Ironwork, Medicine, Workshop, Industry, Future, Engineering }
 
     [DataContract]
     sealed class TrainingOrder
@@ -21,7 +21,9 @@ namespace Qingxi
     partial class Battle
     {
         public const int TrainingLimit = 5;
-        readonly bool[] technologies = new bool[6];
+        public const int LegacyTechnologyCount = (int)Tech.Future + 1;
+        public const int TechnologyCount = (int)Tech.Engineering + 1;
+        readonly bool[] technologies = new bool[TechnologyCount];
         public Tech? Researching { get; private set; }
         public float ResearchProgress { get; private set; }
         public int FarmFood { get; private set; }
@@ -42,11 +44,13 @@ namespace Qingxi
         {
             if (tech == Tech.Cultivation) return "精耕";
             if (tech == Tech.Ironwork) return "铁器";
-            if (tech >= Tech.Workshop) return EraName(EraFor(tech));
+            if (tech == Tech.Engineering) return "工程学";
+            if (IsEraTechnology(tech)) return EraName(EraFor(tech));
             return "医术";
         }
 
         public static Era EraFor(Tech tech) { return (Era)((int)tech - (int)Tech.Workshop + 1); }
+        static bool IsEraTechnology(Tech tech) { return tech >= Tech.Workshop && tech <= Tech.Future; }
         public Tech? NextEraTech { get { return Age == Era.Future ? (Tech?)null : (Tech)((int)Tech.Workshop + (int)Age); } }
 
         public static int[] Cost(Tech tech)
@@ -56,6 +60,7 @@ namespace Qingxi
             if (tech == Tech.Workshop) return new[] { 65, 30, 32 };
             if (tech == Tech.Industry) return new[] { 95, 52, 45 };
             if (tech == Tech.Future) return new[] { 125, 75, 62 };
+            if (tech == Tech.Engineering) return new[] { 45, 28, 20 };
             return new[] { 30, 20, 24 };
         }
 
@@ -68,9 +73,10 @@ namespace Qingxi
 
         public bool StartResearch(Tech tech)
         {
+            if (PlayerEliminated) return false;
             if (!Hall.Alive || !Hall.Ready || Phase == Phase.Won || Phase == Phase.Lost) return false;
             if (HasTech(tech)) { Alert(TechName(tech) + "已研究完成"); return false; }
-            if (tech >= Tech.Workshop && NextEraTech != tech) { Alert("时代必须按顺序推进"); return false; }
+            if (IsEraTechnology(tech) && NextEraTech != tech) { Alert("时代必须按顺序推进"); return false; }
             if (Researching.HasValue) { Alert("议事堂正在研究" + TechName(Researching.Value)); return false; }
             int[] cost = Cost(tech);
             if (!CanPay(cost)) { Alert("研究资源不足"); return false; }
@@ -93,12 +99,14 @@ namespace Qingxi
 
             technologies[(int)tech] = true;
             Researching = null;
-            if (tech >= Tech.Workshop) Age = EraFor(tech);
-            if (tech == Tech.Ironwork || tech >= Tech.Workshop)
+            bool era = IsEraTechnology(tech);
+            if (era) Age = EraFor(tech);
+            if (tech == Tech.Ironwork || era)
                 foreach (Unit unit in Units)
-                    if (!unit.Enemy && !unit.Dead) ApplyUpgrades(unit, tech >= Tech.Workshop);
+                    if (!unit.Enemy && !unit.Dead) ApplyUpgrades(unit, era);
             Record(TechName(tech) + "研究完成。");
             Alert(tech == Tech.Medicine ? "医术研究完成，医护兵可自动救援附近伤员" :
+                tech == Tech.Engineering ? "工程学研究完成，修理工可自动维修附近建筑" :
                 tech == Tech.Workshop ? "工坊时代已开启，兵营可训练弩手" : TechName(tech) + "研究完成，效果已生效");
             EventSound = "complete";
         }
@@ -108,7 +116,7 @@ namespace Qingxi
             return role == Role.Guard || role == Role.Archer || role == Role.Pikeman || role == Role.Crossbowman;
         }
 
-        public static bool UsesTrainingQueue(Role role) { return role == Role.Medic || IsSoldier(role); }
+        public static bool UsesTrainingQueue(Role role) { return role == Role.Medic || role == Role.Engineer || IsSoldier(role); }
 
         public bool RoleUnlocked(Role role) { return role != Role.Crossbowman || Age >= Era.Workshop; }
         static int ImprovedDamage(int baseDamage) { return baseDamage * 5 / 4; }
@@ -125,7 +133,7 @@ namespace Qingxi
 
         public Building DefaultTrainingBuilding(BuildingType type)
         {
-            return Buildings.Find(b => b.Type == type && b.Alive && b.Ready);
+            return Buildings.Find(b => !b.Enemy && b.Type == type && b.Alive && b.Ready);
         }
 
         public int QueueTraining(Building building, Role role, int amount)
@@ -133,7 +141,7 @@ namespace Qingxi
             if (!UsesTrainingQueue(role) || amount <= 0 || Phase == Phase.Won || Phase == Phase.Lost) return 0;
             if (!RoleUnlocked(role)) { Alert("进入工坊时代后可训练弩手"); return 0; }
             BuildingType type = RecruitAt(role);
-            if (building == null || building.Type != type || !building.Alive || !building.Ready)
+            if (building == null || building.Enemy || building.Type != type || !building.Alive || !building.Ready)
             {
                 Alert("需要一座已完工的" + BuildingName(type));
                 return 0;
@@ -414,10 +422,16 @@ namespace Qingxi
                 return;
             }
 
+            FollowSquadRear(medic, teammate, dt);
+            Aid(medic, null);
+        }
+
+        bool FollowSquadRear(Unit support, Unit teammate, float dt)
+        {
             PointF forward = PointF.Empty;
             if (teammate.Job == Job.Move || teammate.Job == Job.Attack || teammate.Job == Job.AttackMove || teammate.Job == Job.Hold)
                 forward = Plus(teammate.TargetPoint, -teammate.Pos.X, -teammate.Pos.Y);
-            if (!medic.SupportMoveOrder)
+            if (!support.SupportMoveOrder)
             {
                 Unit threat = teammate.Target as Unit;
                 if (threat == null || !threat.Active) threat = teammate.Engaged;
@@ -425,14 +439,13 @@ namespace Qingxi
                     forward = Plus(threat.Pos, -teammate.Pos.X, -teammate.Pos.Y);
             }
             if (DistanceSquared(forward, PointF.Empty) < 18 * 18)
-                forward = Plus(medic.TargetPoint, -medic.Anchor.X, -medic.Anchor.Y);
+                forward = Plus(support.TargetPoint, -support.Anchor.X, -support.Anchor.Y);
             float length = Distance(forward, PointF.Empty);
             if (length < 1) { forward = new PointF(teammate.Facing, 0); length = 1; }
 
             const float rearDistance = 42;
             PointF rear = Plus(teammate.Pos, -forward.X * rearDistance / length, -forward.Y * rearDistance / length);
-            Approach(medic, new PointF(Limit(rear.X, Width), Limit(rear.Y, Height)), 8, dt);
-            Aid(medic, null);
+            return Approach(support, new PointF(Limit(rear.X, Field.Width), Limit(rear.Y, Field.Height)), 8, dt);
         }
 
         Unit FindSupportTeammate(Unit medic)
@@ -441,7 +454,8 @@ namespace Qingxi
             float leadDistance = float.MaxValue, woundedDistance = MedicSearchRange * MedicSearchRange;
             foreach (Unit teammate in medic.SupportSquad)
             {
-                if (!CanFollowInSquad(teammate) || teammate.Role == Role.Medic) continue;
+                if (!CanFollowInSquad(teammate) || teammate.Role == Role.Medic ||
+                    (teammate.Role == Role.Engineer && teammate.SupportSquad != null)) continue;
                 float distance = DistanceSquared(medic.Pos, teammate.Pos);
                 if (distance < woundedDistance && IsWoundedAlly(medic, teammate))
                 {
