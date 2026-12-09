@@ -9,8 +9,22 @@ namespace Qingxi
         static readonly string[][] ChapterLines = {
             new[] { "斥候倒在东路，带回消息的只有他的同袍。关外的流军正沿河谷向青溪村逼近。", "老匠人在议事堂的石碑里发现一张工坊图纸，声称它能唤醒沉睡多年的时塔。", "救回斥候，采集资源。先把兵营排进建筑队列，完工后再把它部署在空地。" },
             new[] { "首轮守城过后，斥候从敌人的辎重车上找到时塔残片。铁匠把它装进新炉。", "森林可以补种，石矿却会见底。农田和林场能持续生产，采石场要靠近仍有储量的石矿。", "筹集材料，在科技栏推进到工坊时代。敌军的弓手和重甲兵会越来越多。" },
-            new[] { "议事堂的炉火烧过整夜。匠人破解了残片上的齿轮图，只等工坊把它变成能用的军械。", "关外构筑了破城机，下一轮不再只靠步兵。军械散落在战场上，老兵能捡来装备。", "选中合适的兵种，右键地上的装备即可拾取。用工业科技加固防线。" },
+            new[] { "议事堂的炉火烧过整夜。匠人破解了残片上的齿轮图，只等工坊把它变成能用的军械。", "关外构筑了破城机，下一轮不再只靠步兵。军械散落在战场上，老兵会捡来装备。", "合适的兵种会自动拾取附近更好的装备。用工业科技加固防线。" },
             new[] { "最后一块残片嵌入时塔。塔顶亮起青光，对岸却同时吹响两处号角。", "未来时代的脉冲塔可以覆盖更远的道路。无论有没有最后的蓝图，都要守住议事堂。", "出发前检查集结点、医护兵和两条进攻路线。守住最后两波，青溪村就能等到天亮。" }
+        };
+        static readonly string[][] OutpostTitles = {
+            new[] { "两桥烽火", "对岸的粮道" },
+            new[] { "群山回响", "断脊之夜" }
+        };
+        static readonly string[][][] OutpostLines = {
+            new[] {
+                new[] { "青溪村熬到了天亮。巡哨发现流军正在双桥渡口集结，准备沿补给线再打回来。", "河水把战场分成两岸。敌军只能从北桥或南桥渡河，雷达标出了两座桥。", "在两处桥头设守位。河东的石矿和粮地储量充足，夺下桥头后可就近建仓库。" },
+                new[] { "南桥的斥候发现两个方向的火把同时亮起。敌军准备分兵渡河。", "把预备队放在两桥之间，可以沿西岸支援吃紧的桥头。", "桥头要留出通往医庐的退路，撤下来的伤兵还能加入下一场防守。" }
+            },
+            new[] {
+                new[] { "流军退入断脊山口，试图抢在青溪村守军到达前封锁最后一条商道。", "整条岩脊只有南北两个山口可通行。重甲兵与破城机会从不同谷道逼近。", "用栅栏和箭塔控制山口，弩手优先拦破城机。分一队保护运送石料的村民。" },
+                new[] { "先头部队被击退后，岩壁另一侧响起两处号角。敌军要在天亮前作最后一次合击。", "守住两条谷道的交叉口，保留一队机动兵。岩脊后方的敌军需要绕过山口。", "补齐守军，守到最后一波结束。渡口和青溪村就能重新通商。" }
+            }
         };
         static readonly RectangleF StoryContinue = new RectangleF(472, 616, 496, 47);
         static readonly RectangleF EraBox = new RectangleF(1150, 325, 246, 61);
@@ -39,14 +53,17 @@ namespace Qingxi
             Art.Rect(g, Art.A(208, Art.Ink), 0, 0, ViewWidth, ViewHeight);
             Art.Plaque(g, 411, 202, 618, 498, Art.Panel, Art.C(0x6f765e));
             int chapter = battle.Chapter;
+            int stage = battle.StageIndex;
+            string title = stage == 0 ? ChapterTitles[chapter] : OutpostTitles[stage - 1][chapter];
+            string[] lines = stage == 0 ? ChapterLines[chapter] : OutpostLines[stage - 1][chapter];
             Art.Icon(g, "flag", 465, 250, 32, Art.Amber);
-            Label(g, "青溪纪事 · 第 " + (chapter + 1) + " 章", 513, 252, 15, Art.Amber, true);
-            Label(g, ChapterTitles[chapter], 465, 302, 39, Art.Paper, true, true);
+            Label(g, "第 " + (stage + 1) + " 关 · " + battle.Field.Name, 513, 252, 15, Art.Amber, true);
+            Label(g, title, 465, 302, 39, Art.Paper, true, true);
             Art.Line(g, Art.Edge, 1, 466, 369, 974, 369);
-            for (int i = 0; i < ChapterLines[chapter].Length; i++)
+            for (int i = 0; i < lines.Length; i++)
                 using (var brush = new SolidBrush(i == 2 ? Art.Amber : Art.Paper))
-                    g.DrawString(ChapterLines[chapter][i], FontFor(16, false, false), brush, new RectangleF(467, 392 + i * 69, 501, 57));
-            Button(g, StoryContinue, chapter == 0 ? "进入青溪村" : "返回战场", true);
+                    g.DrawString(lines[i], FontFor(16, false, false), brush, new RectangleF(467, 392 + i * 69, 501, 57));
+            Button(g, StoryContinue, chapter == 0 ? "进入战场" : "返回战场", true);
         }
 
         static RectangleF ConstructionBox(int i)
@@ -78,12 +95,12 @@ namespace Qingxi
                 bool allowed = ready || (battle.BuildingUnlocked(type) && battle.CanPay(cost) && battle.Construction.Count < Battle.ConstructionLimit);
                 Color fill = active ? Art.C(0x3e3d2c) : box.Contains(mouse) ? Art.PanelLight : Art.C(0x21352f);
                 Art.Plaque(g, box.X, box.Y, box.Width, box.Height, fill, active || ready ? Art.Amber : Art.Edge);
-                Art.Icon(g, BuildingIcon(type), box.X + 7, box.Y + 10, 20, ready ? Art.Amber : allowed ? Art.Jade : Art.Muted);
-                Label(g, Battle.BuildingName(type), box.X + 32, box.Y + 3, 12, allowed ? Art.Paper : Art.Muted, true);
-                Label(g, "Alt+" + (i + 1), box.Right - 28, box.Y + 4, 8, Art.Muted);
-                if (ready) Label(g, "待放置", box.X + 32, box.Y + 22, 11, Art.Amber, true);
-                else if (!battle.BuildingUnlocked(type)) Label(g, "未来时代解锁", box.X + 32, box.Y + 22, 10, Art.Muted);
-                else DrawCosts(g, cost, box.X + 30, box.Y + 22, 28);
+                Art.Icon(g, BuildingIcon(type), box.X + 7, box.Y + 7, 20, ready ? Art.Amber : allowed ? Art.Jade : Art.Muted);
+                Label(g, Battle.BuildingName(type), box.X + 32, box.Y + 2, 12, allowed ? Art.Paper : Art.Muted, true);
+                Label(g, "Alt+" + (i + 1) % 10, box.Right - 28, box.Y + 3, 8, Art.Muted);
+                if (ready) Label(g, "待放置", box.X + 32, box.Y + 17, 11, Art.Amber, true);
+                else if (!battle.BuildingUnlocked(type)) Label(g, "未来时代解锁", box.X + 32, box.Y + 17, 10, Art.Muted);
+                else DrawCosts(g, cost, box.X + 30, box.Y + 17, 28);
             }
         }
 

@@ -8,7 +8,7 @@ namespace Qingxi
 {
     sealed partial class GameForm
     {
-        static readonly RectangleF MenuNew = new RectangleF(330, 554, 141, 59), MenuSavedGuide = new RectangleF(484, 554, 141, 59);
+        static readonly RectangleF MenuNew = new RectangleF(484, 554, 141, 59), MenuSavedGuide = new RectangleF(638, 554, 141, 59);
         static readonly RectangleF PauseSave = new RectangleF(466, 490, 247, 39), PauseLoad = new RectangleF(727, 490, 247, 39);
         static readonly RectangleF PickerBack = new RectangleF(454, 621, 143, 45), PickerConfirm = new RectangleF(611, 621, 375, 45);
         const int DefeatColumns = 3, DefeatRowHeight = 68;
@@ -60,20 +60,25 @@ namespace Qingxi
             return new CampaignSave
             {
                 CampaignId = campaignId, Battle = battle.Capture(), Squads = groups, SquadAssignedAt = squadAssignedAt, SquadAssignment = squadAssignment,
-                ActiveSquad = activeSquad, SeenChapter = seenChapter, StoryOpen = storyOpen, CommandTab = (int)commandTab,
+                ActiveSquad = activeSquad, SeenChapter = seenChapter, StoryOpen = storyOpen, WaveReportOpen = waveReportOpen, CommandTab = (int)commandTab,
                 Camera = camera, Selection = selected, SelectedBuilding = selectedBuilding, FocusedBarracks = focusedBarracks,
+                FocusedClinic = focusedClinic, TrainingQueueType = trainingQueueType,
                 SelectedDeposit = selectedDeposit, Inspected = inspected, Placement = placement
             };
         }
 
-        void StartCampaign()
+        void StartCampaign() { StartStage(0); }
+
+        void StartStage(int stage)
         {
-            ResetBattle();
+            if (!CanEnterStage(stage)) return;
+            ResetBattle(stage);
             SaveAutomaticCheckpoint();
         }
 
         void SaveAutomaticCheckpoint()
         {
+            if (battle.Phase == Phase.Won) RememberStageProgress(battle.StageIndex + 1);
             if (!SaveCurrent(SaveSlot.Automatic, waveCheckpoint: true)) return;
             saveStatus = "";
             saveStatusError = false;
@@ -122,7 +127,7 @@ namespace Qingxi
         void FindDefeatCheckpoints()
         {
             defeatCheckpoints.Clear();
-            defeatCheckpoints.AddRange(saves.ListCheckpoints(campaignId));
+            defeatCheckpoints.AddRange(saves.ListCheckpoints(campaignId, battle.StageIndex));
             defeatSelection = defeatCheckpoints.FindLastIndex(checkpoint => checkpoint.Info.Wave < battle.Wave);
             if (defeatSelection < 0 && defeatCheckpoints.Count > 0) defeatSelection = 0;
         }
@@ -130,7 +135,12 @@ namespace Qingxi
         void ContinueFromCheckpoint()
         {
             if (defeatSelection < 0 || defeatSelection >= defeatCheckpoints.Count) return;
-            RestoreCampaign(defeatCheckpoints[defeatSelection].Save, false);
+            RestoreCheckpoint(defeatCheckpoints[defeatSelection]);
+        }
+
+        void RestoreCheckpoint(SavedCheckpoint checkpoint)
+        {
+            RestoreCampaign(checkpoint.Save, false);
             if (battle.Wave == 0) storyOpen = false;
             ShowSaveStatus(battle.Wave == 0 ? "已回到首波备战起点。" : "已恢复第 " + battle.Wave + " 波结算进度。", false);
         }
@@ -204,7 +214,7 @@ namespace Qingxi
                     return;
                 }
             if (DefeatContinueBox.Contains(mouse)) ContinueFromCheckpoint();
-            else if (DefeatFooterBox(0).Contains(mouse)) StartCampaign();
+            else if (DefeatFooterBox(0).Contains(mouse)) StartStage(battle.StageIndex);
             else if (DefeatFooterBox(1).Contains(mouse)) guide = true;
             else if (DefeatFooterBox(2).Contains(mouse)) OpenMenu();
         }
@@ -214,7 +224,7 @@ namespace Qingxi
             switch (key)
             {
                 case Keys.Enter: ContinueFromCheckpoint(); break;
-                case Keys.R: StartCampaign(); break;
+                case Keys.R: StartStage(battle.StageIndex); break;
                 case Keys.Escape: OpenMenu(); break;
                 case Keys.Left: MoveDefeatSelection(-1); break;
                 case Keys.Right: MoveDefeatSelection(1); break;
@@ -233,13 +243,17 @@ namespace Qingxi
         void RestoreCampaign(CampaignSave save, bool pauseAfterLoad)
         {
             battle = new Battle(save.Battle);
+            UpdateTerrain();
+            RememberStageProgress(battle.StageIndex + (battle.Phase == Phase.Won ? 1 : 0));
             campaignId = save.CampaignId;
             defeatCheckpoints.Clear();
             menu = false;
             guide = false;
             savePicker = SavePicker.None;
+            CloseStagePicker();
             storyOpen = save.StoryOpen && !Finished;
-            paused = pauseAfterLoad && !storyOpen && !Finished;
+            waveReportOpen = save.WaveReportOpen && HasWaveReport;
+            paused = pauseAfterLoad && !storyOpen && !waveReportOpen && !Finished;
             seenChapter = Math.Max(0, Math.Min(save.SeenChapter, battle.Chapter));
             commandTab = save.CommandTab >= 0 && save.CommandTab < TabNames.Length ? (CommandTab)save.CommandTab : CommandTab.Build;
             dragging = false;
@@ -262,6 +276,10 @@ namespace Qingxi
                 activeSquad = save.ActiveSquad;
             selectedBuilding = ExistingBuilding(save.SelectedBuilding);
             focusedBarracks = ExistingBuilding(save.FocusedBarracks);
+            focusedClinic = ExistingBuilding(save.FocusedClinic);
+            trainingQueueType = save.TrainingQueueType == BuildingType.Clinic ||
+                (!save.TrainingQueueType.HasValue && selectedBuilding != null && selectedBuilding.Type == BuildingType.Clinic)
+                ? BuildingType.Clinic : BuildingType.Barracks;
             selectedDeposit = battle.Deposits.Contains(save.SelectedDeposit) ? save.SelectedDeposit : null;
             inspected = battle.Units.Contains(save.Inspected) ? save.Inspected : null;
             placement = save.Placement != null && save.Placement.Ready && battle.Construction.Contains(save.Placement) ? save.Placement : null;
@@ -303,6 +321,7 @@ namespace Qingxi
         {
             bool hasFiles = HasSlotFiles;
             Button(g, Begin, hasFiles ? "继续所选存档  ›" : "开始守夜  ›", true, !hasFiles || CanReadSlot(titleSlot));
+            Button(g, MenuStages, "关卡选择", false);
             if (hasFiles) Button(g, MenuNew, "新战役", false);
             Button(g, hasFiles ? MenuSavedGuide : Guide, "操作指南", false);
             if (saveStatus.Length > 0) Label(g, saveStatus, 81, 633, 14, saveStatusError ? Art.Red : Art.Paper);
@@ -337,8 +356,8 @@ namespace Qingxi
             if (info.Phase == Phase.Won) progress = "第 " + info.Wave + " 波 · 已通关";
             else if (info.Phase == Phase.Raid) progress = "第 " + info.Wave + " 波 · 交战中";
             else if (info.Wave == 0) progress = "第 1 波 · 备战";
-            else progress = "已守住 " + info.Wave + " 波 · 第 " + Math.Min(Battle.FinalWave, info.Wave + 1) + " 波备战";
-            Label(g, progress + "   /   " + Battle.EraName(info.Age), box.X + 13, box.Y + 33, 12, Art.Paper);
+            else progress = "第 " + Math.Min(Battlefield.Stages[info.StageIndex].Waves, info.Wave + 1) + " 波 · 备战";
+            Label(g, "第 " + (info.StageIndex + 1) + " 关 · " + progress + "  /  " + Battle.EraName(info.Age), box.X + 13, box.Y + 33, 12, Art.Paper);
             string time = info.SavedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
             Label(g, time, box.Right - 13 - Measure(g, time, 12), box.Y + 33, 12, Art.Muted);
         }
@@ -359,6 +378,7 @@ namespace Qingxi
                     return;
                 }
             if (Begin.Contains(mouse)) ContinueTitle();
+            else if (MenuStages.Contains(mouse)) OpenStagePicker();
             else if (HasSlotFiles && MenuNew.Contains(mouse)) StartCampaign();
             else if ((HasSlotFiles ? MenuSavedGuide : Guide).Contains(mouse)) guide = true;
         }
@@ -376,6 +396,7 @@ namespace Qingxi
             RefreshSlots();
             if (menu && CanReadSlot(chosen)) titleSlot = chosen;
             savePicker = mode;
+            CloseStagePicker();
             saveStatus = "";
             dragging = false;
             ClearPan();

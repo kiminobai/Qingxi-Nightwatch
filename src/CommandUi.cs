@@ -6,13 +6,13 @@ namespace Qingxi
 {
     sealed partial class GameForm
     {
-        static readonly Keys[] RoleKeys = { Keys.Z, Keys.X, Keys.C, Keys.B };
-        static readonly string[] ShortRoles = { "村民", "刀盾", "弓手", "医护" };
+        static readonly Keys[] RoleKeys = { Keys.Z, Keys.X, Keys.C, Keys.B, Keys.N, Keys.J };
+        static readonly string[] ShortRoles = { "村民", "刀盾", "弓手", "医护", "长矛", "弩手" };
         static readonly string[] ModeHelp = { "停用所选村民的自动分工。", "自动伐木或经营林场。可补种缺货的林地。", "自动采石。矿点耗尽后转去其他矿点。", "自动种田或收粮。可补种采空的谷地。", "按库存与现有分工自动补缺。交货后定期重新评估。" };
         readonly int[] squadAssignedAt = new int[10];
         int squadAssignment;
 
-        static RectangleF RoleFilterBox(int i) { return new RectangleF(39 + i * 66, 807, 60, 44); }
+        static RectangleF RoleFilterBox(int i) { return new RectangleF(39 + i * 47, 807, 44, 44); }
         static RectangleF WorkerModeBox(int i) { return new RectangleF(776 + i * 64, 793, 58, 34); }
 
         int SquadOf(Unit unit)
@@ -61,9 +61,9 @@ namespace Qingxi
                 Color accent = count == 0 ? Art.Edge : box.Contains(mouse) ? Art.Amber : Art.Jade;
                 Art.Plaque(g, box.X, box.Y, box.Width, box.Height, count == 0 ? Art.Ink : Art.PanelLight, accent);
                 Art.Icon(g, RoleIcon(role), box.X + 5, box.Y + 5, 16, count == 0 ? Art.Muted : accent);
-                Label(g, count.ToString(), box.X + 39, box.Y + 5, 11, count == 0 ? Art.Muted : Art.Paper, true);
-                Label(g, ShortRoles[i], box.X + 6, box.Y + 25, 11, count == 0 ? Art.Muted : Art.Paper);
-                Label(g, RoleKeys[i].ToString(), box.X + 43, box.Y + 26, 9, accent);
+                Label(g, count.ToString(), box.X + 23, box.Y + 5, 11, count == 0 ? Art.Muted : Art.Paper, true);
+                Label(g, ShortRoles[i], box.X + 4, box.Y + 25, 10, count == 0 ? Art.Muted : Art.Paper);
+                Label(g, RoleKeys[i].ToString(), box.X + 32, box.Y + 26, 9, accent);
             }
         }
 

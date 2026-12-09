@@ -81,7 +81,7 @@ namespace Qingxi
                 else if (unit.Role == Role.Worker && (unit.Job == Job.Gather || unit.Job == Job.Farm || (renewal != null && renewal.Regeneration != Renewal.Growing))) pose = ActionPose.Working;
             }
             int frame = pose == ActionPose.Working ? 1 + (int)Math.Round(Math.Sin(time * 10)) : !unit.Down && !unit.Ranged && unit.Swing > .1f ? 1 : 0;
-            int key = (int)unit.Role | (left ? 8 : 0) | (flash ? 16 : 0) | (unit.Down ? 32 : 0) | ((step + 1) << 6) | ((int)pose << 8) | (frame << 10) | (unit.EquipmentEra << 12);
+            int key = (int)unit.Role | (left ? 16 : 0) | (flash ? 32 : 0) | (unit.Down ? 64 : 0) | ((step + 1) << 7) | ((int)pose << 9) | (frame << 11) | (unit.EquipmentEra << 13);
             Bitmap sprite;
             if (!units.TryGetValue(key, out sprite))
             {

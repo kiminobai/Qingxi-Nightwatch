@@ -31,6 +31,9 @@ namespace Qingxi
         [DataMember] public int Wave, Gathered, Built, Recovered, Defeated, LostUnits, FarmFood, Equipped;
         [DataMember] public int Spawned, Serial, RandomDraws;
         [DataMember] public string Notice;
+        [DataMember(EmitDefaultValue = false)] public WaveBattleReport WaveSevenReport;
+        [DataMember(EmitDefaultValue = false)] public int MapRevision;
+        [DataMember(EmitDefaultValue = false)] public int StageIndex;
     }
 
     [DataContract]
@@ -46,8 +49,11 @@ namespace Qingxi
         [DataMember] public int SquadAssignment, ActiveSquad, SeenChapter, CommandTab;
         [DataMember] public PointF Camera;
         [DataMember] public bool StoryOpen;
+        [DataMember(EmitDefaultValue = false)] public bool WaveReportOpen;
         [DataMember] public List<Unit> Selection;
         [DataMember] public Building SelectedBuilding, FocusedBarracks;
+        [DataMember(EmitDefaultValue = false)] public Building FocusedClinic;
+        [DataMember(EmitDefaultValue = false)] public BuildingType? TrainingQueueType;
         [DataMember] public Deposit SelectedDeposit;
         [DataMember] public Unit Inspected;
         [DataMember] public ConstructionOrder Placement;
@@ -59,7 +65,8 @@ namespace Qingxi
     struct SaveSlotInfo
     {
         public SaveSlotState State;
-        public int Wave;
+        public int Wave, StageIndex;
+        public Guid CampaignId;
         public Era Age;
         public Phase Phase;
         public DateTime SavedUtc;
@@ -96,13 +103,69 @@ namespace Qingxi
         }
 
         string HistoryDirectory { get { return Path.Combine(directory, "自动存档记录"); } }
+        string StageAutomaticDirectory { get { return Path.Combine(directory, "关卡自动存档"); } }
+        string ProgressDirectory { get { return Path.Combine(directory, "关卡进度"); } }
 
-        string CheckpointPath(Guid campaignId, int wave, string extension)
+        string StageProgressPath(int cleared) { return Path.Combine(ProgressDirectory, "第" + cleared + "关.done"); }
+
+        public int ReadStageProgress(IEnumerable<SaveSlotInfo> slots)
         {
-            return Path.Combine(HistoryDirectory, campaignId.ToString("N"), "波次" + wave + extension);
+            int stageCount = Battlefield.Stages.Length;
+            int cleared = 0;
+            for (int i = stageCount; i > 0; i--)
+                if (File.Exists(StageProgressPath(i))) { cleared = i; break; }
+
+            foreach (SaveSlotInfo slot in slots)
+                if (slot.State == SaveSlotState.Ready)
+                    cleared = Math.Max(cleared, slot.StageIndex + (slot.Phase == Phase.Won ? 1 : 0));
+
+            if (cleared == stageCount || !Directory.Exists(HistoryDirectory)) return cleared;
+            foreach (string folder in Directory.EnumerateDirectories(HistoryDirectory))
+            {
+                Guid campaign;
+                if (!Guid.TryParseExact(Path.GetFileName(folder), "N", out campaign)) continue;
+                for (int stage = stageCount - 1; stage >= cleared; stage--)
+                {
+                    // Older campaigns may only have a victory or an opening checkpoint for the next level.
+                    if (ProvesStageProgress(campaign, stage, Battlefield.Stages[stage].Waves, Phase.Won)) { cleared = stage + 1; break; }
+                    if (stage > cleared && ProvesStageProgress(campaign, stage, 0, Phase.Ready)) cleared = stage;
+                }
+                if (cleared == stageCount) break;
+            }
+            return cleared;
         }
 
-        string[] PreviousAutomaticPaths()
+        bool ProvesStageProgress(Guid campaign, int stage, int wave, Phase phase)
+        {
+            foreach (string extension in new[] { ".xml", ".bak" })
+            {
+                SavedCheckpoint saved = ReadAutomaticFile(CheckpointPath(campaign, stage, wave, extension), extension == ".bak", settlement: true);
+                if (saved != null && saved.Save.CampaignId == campaign && saved.Info.StageIndex == stage &&
+                    saved.Info.Wave == wave && saved.Info.Phase == phase) return true;
+            }
+            return false;
+        }
+
+        public void RecordStageProgress(int cleared)
+        {
+            if (cleared <= 0 || cleared > Battlefield.Stages.Length) return;
+            string path = StageProgressPath(cleared);
+            if (File.Exists(path)) return;
+            Directory.CreateDirectory(ProgressDirectory);
+            // A marker is a completed level. Creating one cannot roll back any other completion.
+            using (var marker = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite))
+                marker.Flush(true);
+        }
+
+        string CheckpointPath(Guid campaignId, int stage, int wave, string extension)
+        {
+            return Path.Combine(HistoryDirectory, campaignId.ToString("N"), CheckpointPrefix(stage) + wave + extension);
+        }
+
+        static string CheckpointPrefix(int stage) { return (stage == 0 ? "" : "第" + (stage + 1) + "关-") + "波次"; }
+        string StageAutomaticPath(int stage, string extension) { return Path.Combine(StageAutomaticDirectory, "第" + (stage + 1) + "关" + extension); }
+
+        string[] LegacyAutomaticPaths()
         {
             return new[]
             {
@@ -131,32 +194,18 @@ namespace Qingxi
         public SaveSlotInfo Write(SaveSlot slot, CampaignSave save, bool waveCheckpoint = false)
         {
             waveCheckpoint = waveCheckpoint && slot == SaveSlot.Automatic;
-            if (slot == SaveSlot.Automatic && !waveCheckpoint) PreserveLegacyCheckpoints();
             save.SavedUtc = DateTime.UtcNow;
             save.WaveCheckpoint = waveCheckpoint;
             if (waveCheckpoint) return WriteCheckpoint(save);
+            if (slot == SaveSlot.Automatic)
+                return WriteSnapshot(save, StageAutomaticPath(save.Battle.StageIndex, ".xml"), StageAutomaticPath(save.Battle.StageIndex, ".bak"));
             return WriteSnapshot(save, SlotPath(slot, ".xml"), SlotPath(slot, ".bak"));
         }
 
         SaveSlotInfo WriteCheckpoint(CampaignSave save)
         {
-            return WriteSnapshot(save, CheckpointPath(save.CampaignId, save.Battle.Wave, ".xml"),
-                CheckpointPath(save.CampaignId, save.Battle.Wave, ".bak"));
-        }
-
-        void PreserveLegacyCheckpoints()
-        {
-            // The oldest version shared one file pair for exit saves and wave checkpoints.
-            foreach (string extension in new[] { ".xml", ".bak" })
-            {
-                SavedCheckpoint old = ReadCheckpointFile(SlotPath(SaveSlot.Automatic, extension), extension == ".bak");
-                if (old == null) continue;
-                SavedCheckpoint archived = ReadCheckpointFile(CheckpointPath(old.Save.CampaignId, old.Info.Wave, ".xml"), false);
-                if (archived != null && archived.Info.SavedUtc >= old.Info.SavedUtc) continue;
-                old.Save.SavedUtc = old.Info.SavedUtc;
-                old.Save.WaveCheckpoint = true;
-                WriteCheckpoint(old.Save);
-            }
+            return WriteSnapshot(save, CheckpointPath(save.CampaignId, save.Battle.StageIndex, save.Battle.Wave, ".xml"),
+                CheckpointPath(save.CampaignId, save.Battle.StageIndex, save.Battle.Wave, ".bak"));
         }
 
         SaveSlotInfo WriteSnapshot(CampaignSave save, string current, string previous)
@@ -203,7 +252,7 @@ namespace Qingxi
 
         public CampaignSave Read(SaveSlot slot, out SaveSlotInfo info)
         {
-            if (slot == SaveSlot.Automatic) return ReadAutomatic(out info);
+            if (slot == SaveSlot.Automatic) return ReadAutomatic(null, out info);
             string main = SlotPath(slot, ".xml"), backup = SlotPath(slot, ".bak");
             string[] candidates = slot == SaveSlot.Manual1
                 ? new[] { main, backup, Path.Combine(directory, "战役.xml"), Path.Combine(directory, "战役.bak") }
@@ -211,59 +260,137 @@ namespace Qingxi
             return ReadCandidates(candidates, out info);
         }
 
-        CampaignSave ReadAutomatic(out SaveSlotInfo info)
+        public SaveSlotInfo[] ListStageAutomatic()
         {
+            var info = new SaveSlotInfo[Battlefield.Stages.Length];
+            for (int i = 0; i < info.Length; i++)
+            {
+                try { ReadAutomatic(i, out info[i]); }
+                catch (FileNotFoundException) { }
+                catch (Exception error)
+                {
+                    if (!IsSaveError(error)) throw;
+                    info[i].State = SaveSlotState.Damaged;
+                }
+            }
+            return info;
+        }
+
+        public CampaignSave ReadAutomatic(int? stage, out SaveSlotInfo info)
+        {
+            info = new SaveSlotInfo();
             SavedCheckpoint latest = null;
-            bool hasHistory = false;
+            bool hasFiles = false;
             if (Directory.Exists(HistoryDirectory))
             {
                 var files = new DirectoryInfo(HistoryDirectory).EnumerateDirectories()
                     .SelectMany(folder => folder.EnumerateFiles())
-                    .Where(file => file.Extension == ".xml" || file.Extension == ".bak")
+                    .Where(file => IsCheckpointFile(file, stage))
                     .OrderByDescending(file => file.LastWriteTimeUtc)
                     .ThenBy(file => file.Extension == ".bak");
                 foreach (FileInfo file in files)
                 {
-                    hasHistory = true;
-                    latest = ReadCheckpointFile(file.FullName, file.Extension == ".bak");
-                    if (latest != null) break;
+                    hasFiles = true;
+                    SavedCheckpoint checkpoint = ReadAutomaticFile(file.FullName, file.Extension == ".bak", settlement: true);
+                    if (checkpoint == null || (stage.HasValue && checkpoint.Info.StageIndex != stage.Value)) continue;
+                    latest = checkpoint;
+                    break;
                 }
             }
 
-            try
+            for (int index = 0; index < Battlefield.Stages.Length; index++)
             {
-                CampaignSave ordinary = ReadCandidates(PreviousAutomaticPaths(), out info, newest: true);
-                if (latest == null || info.SavedUtc >= latest.Info.SavedUtc) return ordinary;
-            }
-            catch (Exception error)
-            {
-                if (!IsSaveError(error)) throw;
-                if (latest == null)
+                if (stage.HasValue && index != stage.Value) continue;
+                foreach (string extension in new[] { ".xml", ".bak" })
                 {
-                    if (hasHistory && error is FileNotFoundException) throw new InvalidDataException("自动存档无法读取。", error);
-                    throw;
+                    string path = StageAutomaticPath(index, extension);
+                    if (!File.Exists(path)) continue;
+                    hasFiles = true;
+                    SavedCheckpoint saved = ReadAutomaticFile(path, extension == ".bak");
+                    if (saved != null && saved.Info.StageIndex == index) KeepNewest(ref latest, saved);
                 }
+            }
+
+            // A shared legacy backup may be the only exit save for a different level.
+            string[] legacy = LegacyAutomaticPaths();
+            for (int i = 0; i < legacy.Length; i++)
+            {
+                if (!File.Exists(legacy[i])) continue;
+                SavedCheckpoint saved = ReadAutomaticFile(legacy[i], i % 2 == 1);
+                if (!stage.HasValue) hasFiles = true;
+                if (saved == null || (stage.HasValue && saved.Info.StageIndex != stage.Value)) continue;
+                KeepNewest(ref latest, saved);
+            }
+
+            if (latest == null)
+            {
+                if (hasFiles) throw new InvalidDataException("自动存档无法读取。");
+                throw new FileNotFoundException("没有可用的自动存档。");
             }
             info = latest.Info;
             return latest.Save;
         }
 
-        public List<SavedCheckpoint> ListCheckpoints(Guid campaignId)
+        static void KeepNewest(ref SavedCheckpoint latest, SavedCheckpoint candidate)
         {
-            var byWave = new SavedCheckpoint[Battle.FinalWave + 1];
+            if (latest == null || candidate.Info.SavedUtc > latest.Info.SavedUtc ||
+                (candidate.Info.SavedUtc == latest.Info.SavedUtc && latest.Info.Backup && !candidate.Info.Backup))
+                latest = candidate;
+        }
+
+        static bool IsCheckpointFile(FileInfo file, int? stage)
+        {
+            return (file.Extension == ".xml" || file.Extension == ".bak") &&
+                (!stage.HasValue || file.Name.StartsWith(CheckpointPrefix(stage.Value), StringComparison.Ordinal));
+        }
+
+        public List<Guid> ListCheckpointCampaigns(int stage)
+        {
+            var latestByCampaign = new Dictionary<Guid, DateTime>();
+            if (Directory.Exists(HistoryDirectory))
+            {
+                foreach (DirectoryInfo folder in new DirectoryInfo(HistoryDirectory).EnumerateDirectories())
+                {
+                    Guid campaign;
+                    if (!Guid.TryParseExact(folder.Name, "N", out campaign)) continue;
+                    DateTime latest = folder.EnumerateFiles(CheckpointPrefix(stage) + "*")
+                        .Where(file => IsCheckpointFile(file, stage))
+                        .Select(file => file.LastWriteTimeUtc)
+                        .DefaultIfEmpty()
+                        .Max();
+                    if (latest != default(DateTime)) latestByCampaign[campaign] = latest;
+                }
+            }
+
+            string[] legacy = LegacyAutomaticPaths();
+            for (int i = 0; i < legacy.Length; i++)
+            {
+                SavedCheckpoint checkpoint = ReadAutomaticFile(legacy[i], i % 2 == 1, settlement: true);
+                if (checkpoint == null || checkpoint.Info.StageIndex != stage) continue;
+                Guid campaign = checkpoint.Save.CampaignId;
+                DateTime latest;
+                if (!latestByCampaign.TryGetValue(campaign, out latest) || latest < checkpoint.Info.SavedUtc)
+                    latestByCampaign[campaign] = checkpoint.Info.SavedUtc;
+            }
+            return latestByCampaign.OrderByDescending(entry => entry.Value).Select(entry => entry.Key).ToList();
+        }
+
+        public List<SavedCheckpoint> ListCheckpoints(Guid campaignId, int stage = 0)
+        {
+            var byWave = new SavedCheckpoint[Battlefield.Stages[stage].Waves + 1];
             for (int wave = 0; wave < byWave.Length; wave++)
             {
-                SavedCheckpoint checkpoint = ReadCheckpointFile(CheckpointPath(campaignId, wave, ".xml"), false)
-                    ?? ReadCheckpointFile(CheckpointPath(campaignId, wave, ".bak"), true);
-                if (checkpoint != null && checkpoint.Save.CampaignId == campaignId && checkpoint.Info.Wave == wave)
+                SavedCheckpoint checkpoint = ReadAutomaticFile(CheckpointPath(campaignId, stage, wave, ".xml"), false, settlement: true)
+                    ?? ReadAutomaticFile(CheckpointPath(campaignId, stage, wave, ".bak"), true, settlement: true);
+                if (checkpoint != null && checkpoint.Save.CampaignId == campaignId && checkpoint.Info.StageIndex == stage && checkpoint.Info.Wave == wave)
                     byWave[wave] = checkpoint;
             }
 
-            string[] previousPaths = PreviousAutomaticPaths();
+            string[] previousPaths = LegacyAutomaticPaths();
             for (int i = 0; i < previousPaths.Length; i++)
             {
-                SavedCheckpoint previous = ReadCheckpointFile(previousPaths[i], i % 2 == 1);
-                if (previous == null || previous.Save.CampaignId != campaignId) continue;
+                SavedCheckpoint previous = ReadAutomaticFile(previousPaths[i], i % 2 == 1, settlement: true);
+                if (previous == null || previous.Save.CampaignId != campaignId || previous.Info.StageIndex != stage) continue;
                 int wave = previous.Info.Wave;
                 if (byWave[wave] == null || byWave[wave].Info.SavedUtc < previous.Info.SavedUtc)
                     byWave[wave] = previous;
@@ -271,18 +398,24 @@ namespace Qingxi
             return byWave.Where(checkpoint => checkpoint != null).ToList();
         }
 
-        SavedCheckpoint ReadCheckpointFile(string path, bool backup)
+        SavedCheckpoint ReadAutomaticFile(string path, bool backup, bool settlement = false)
         {
             if (!File.Exists(path)) return null;
             try
             {
                 CampaignSave save = ReadFile(path);
-                SavedBattle battle = save.Battle;
-                // Unmarked old saves qualify only at the instant the preparation countdown resets.
-                bool oldSettlement = save.CampaignId == Guid.Empty && battle.Phase == Phase.Ready &&
-                    battle.Wave > 0 && battle.Countdown == Battle.WaveBreakSeconds;
-                if (!save.WaveCheckpoint && !oldSettlement) return null;
-                if (battle.Phase != Phase.Ready && battle.Phase != Phase.Won) return null;
+                if (settlement)
+                {
+                    SavedBattle battle = save.Battle;
+                    // Older versions also had separate named opening and settlement files.
+                    string name = Path.GetFileNameWithoutExtension(path);
+                    bool legacyOpening = name == "自动存档-开局" && battle.Wave == 0;
+                    bool legacyWave = name == "自动存档-波次" && battle.Wave > 0;
+                    bool oldSettlement = save.CampaignId == Guid.Empty && battle.Phase == Phase.Ready &&
+                        battle.Wave > 0 && battle.Countdown == Battle.WaveBreakSeconds;
+                    if ((!save.WaveCheckpoint && !legacyOpening && !legacyWave && !oldSettlement) ||
+                        (battle.Phase != Phase.Ready && battle.Phase != Phase.Won)) return null;
+                }
                 return new SavedCheckpoint { Save = save, Info = Describe(save, path, backup, false) };
             }
             catch (Exception error)
@@ -292,9 +425,8 @@ namespace Qingxi
             }
         }
 
-        CampaignSave ReadCandidates(string[] candidates, out SaveSlotInfo info, bool newest = false)
+        CampaignSave ReadCandidates(string[] candidates, out SaveSlotInfo info)
         {
-            CampaignSave chosen = null;
             info = new SaveSlotInfo();
             Exception failure = null;
             for (int i = 0; i < candidates.Length; i++)
@@ -304,14 +436,8 @@ namespace Qingxi
                 try
                 {
                     CampaignSave save = ReadFile(path);
-                    SaveSlotInfo candidate = Describe(save, path, i % 2 == 1, !newest && i >= 2);
-                    if (chosen == null || candidate.SavedUtc > info.SavedUtc)
-                    {
-                        chosen = save;
-                        info = candidate;
-                    }
-                    if (!newest) break;
-                    if (i % 2 == 0) i++;
+                    info = Describe(save, path, i % 2 == 1, i >= 2);
+                    return save;
                 }
                 catch (Exception error)
                 {
@@ -319,7 +445,6 @@ namespace Qingxi
                     if (failure == null) failure = error;
                 }
             }
-            if (chosen != null) return chosen;
             if (failure != null) throw new InvalidDataException("该档位无法读取。", failure);
             throw new FileNotFoundException("该档位没有存档。");
         }
@@ -328,7 +453,8 @@ namespace Qingxi
         {
             return new SaveSlotInfo
             {
-                State = SaveSlotState.Ready, Wave = save.Battle.Wave, Age = save.Battle.Age, Phase = save.Battle.Phase,
+                State = SaveSlotState.Ready, Wave = save.Battle.Wave, StageIndex = save.Battle.StageIndex, Age = save.Battle.Age, Phase = save.Battle.Phase,
+                CampaignId = save.CampaignId,
                 SavedUtc = save.SavedUtc == default(DateTime) ? File.GetLastWriteTimeUtc(path) : save.SavedUtc.ToUniversalTime(),
                 Backup = backup, Legacy = legacy
             };
@@ -356,16 +482,23 @@ namespace Qingxi
                 throw new InvalidDataException("存档格式无效或版本不受支持。");
 
             SavedBattle state = save.Battle;
+            if (state.StageIndex < 0 || state.StageIndex >= Battlefield.Stages.Length) throw new InvalidDataException("关卡无效。");
+            int finalWave = Battlefield.Stages[state.StageIndex].Waves;
             if (state.Units == null || state.Buildings == null || state.Deposits == null || state.Construction == null ||
                 state.GroundEquipment == null || state.Effects == null || state.Log == null || state.Reinforcements == null ||
                 state.Bank == null || state.Bank.Length != 3 || state.Technologies == null || state.Technologies.Length != 6 ||
                 state.Hall == null || state.Hall.Type != BuildingType.Hall || !state.Hall.Alive || !state.Buildings.Contains(state.Hall) ||
-                state.Wave < 0 || state.Wave > Battle.FinalWave ||
+                state.Wave < 0 || state.Wave > finalWave ||
                 (state.Phase != Phase.Ready && state.Phase != Phase.Raid &&
-                    !(state.Phase == Phase.Won && state.Wave == Battle.FinalWave && state.Reinforcements.Length == 0)) ||
+                    !(state.Phase == Phase.Won && state.Wave == finalWave && state.Reinforcements.Length == 0)) ||
                 !Finite(state.Elapsed) || state.Elapsed < 0 || !Finite(state.Countdown) || !Finite(state.SpawnClock) ||
                 state.RandomDraws < 0 || state.RandomDraws > 1000000)
                 throw new InvalidDataException("战役状态不完整。");
+
+            WaveBattleReport report = state.WaveSevenReport;
+            if (report != null && (state.StageIndex != 0 || state.Wave < Battle.ReportedWave || report.HallDamage == null ||
+                report.HallDamage.Length != Battle.Entrances.Length + 1 || !Finite(report.Started) || !Finite(report.Duration)))
+                throw new InvalidDataException("第七波战报无效。");
 
             foreach (Unit unit in state.Units)
                 if (unit == null || !ValidPoint(unit.Pos) || !ValidPoint(unit.TargetPoint) || !ValidPoint(unit.Anchor) ||
@@ -376,7 +509,8 @@ namespace Qingxi
                 if (building == null || building.Training == null || !ValidPoint(building.Pos) || !Finite(building.Radius) ||
                     (building.Rally.HasValue && !ValidPoint(building.Rally.Value))) throw new InvalidDataException("建筑状态无效。");
                 foreach (TrainingOrder item in building.Training)
-                    if (item == null || !Finite(item.Elapsed)) throw new InvalidDataException("训练队列无效。");
+                    if (item == null || !Finite(item.Elapsed) || !Battle.UsesTrainingQueue(item.Role) || Battle.RecruitAt(item.Role) != building.Type)
+                        throw new InvalidDataException("训练队列无效。");
             }
             foreach (ConstructionOrder item in state.Construction)
                 if (item == null || !Finite(item.Progress)) throw new InvalidDataException("建造队列无效。");
@@ -407,15 +541,18 @@ namespace Qingxi
                 Phase = Phase, Age = Age, Researching = Researching, Elapsed = Elapsed, Countdown = Countdown, SpawnClock = spawnClock,
                 ResearchProgress = ResearchProgress, NoticeTime = NoticeTime, Notice = Notice, Wave = Wave, Gathered = Gathered,
                 Built = Built, Recovered = Recovered, Defeated = Defeated, LostUnits = LostUnits, FarmFood = FarmFood, Equipped = Equipped,
-                Spawned = spawned, Serial = serial, RandomDraws = randomDraws
+                Spawned = spawned, Serial = serial, RandomDraws = randomDraws, WaveSevenReport = WaveSevenReport, MapRevision = MapRevision,
+                StageIndex = StageIndex
             };
         }
 
         public Battle(SavedBattle saved)
         {
+            StageIndex = saved.StageIndex;
             Units.AddRange(saved.Units);
             Buildings.AddRange(saved.Buildings);
             Deposits.AddRange(saved.Deposits);
+            if (StageIndex == 0 && saved.MapRevision < MapRevision) AddOuterDeposits();
             Construction.AddRange(saved.Construction);
             GroundEquipment.AddRange(saved.GroundEquipment);
             Effects.AddRange(saved.Effects);
@@ -440,6 +577,9 @@ namespace Qingxi
             LostUnits = saved.LostUnits;
             FarmFood = saved.FarmFood;
             Equipped = saved.Equipped;
+            WaveSevenReport = saved.WaveSevenReport;
+            if (StageIndex == 0 && Wave == ReportedWave && Phase == Phase.Raid && WaveSevenReport == null)
+                WaveSevenReport = new WaveBattleReport(this, true);
             spawnClock = saved.SpawnClock;
             spawned = saved.Spawned;
             serial = saved.Serial;

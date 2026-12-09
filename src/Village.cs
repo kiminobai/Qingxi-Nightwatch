@@ -98,11 +98,19 @@ namespace Qingxi
                 foreach (Unit unit in Units)
                     if (!unit.Enemy && !unit.Dead) ApplyUpgrades(unit, tech >= Tech.Workshop);
             Record(TechName(tech) + "研究完成。");
-            Alert(TechName(tech) + "研究完成，效果已生效");
+            Alert(tech == Tech.Medicine ? "医术研究完成，医护兵可自动救援附近伤员" :
+                tech == Tech.Workshop ? "工坊时代已开启，兵营可训练弩手" : TechName(tech) + "研究完成，效果已生效");
             EventSound = "complete";
         }
 
-        static bool IsSoldier(Role role) { return role == Role.Guard || role == Role.Archer; }
+        public static bool IsSoldier(Role role)
+        {
+            return role == Role.Guard || role == Role.Archer || role == Role.Pikeman || role == Role.Crossbowman;
+        }
+
+        public static bool UsesTrainingQueue(Role role) { return role == Role.Medic || IsSoldier(role); }
+
+        public bool RoleUnlocked(Role role) { return role != Role.Crossbowman || Age >= Era.Workshop; }
         static int ImprovedDamage(int baseDamage) { return baseDamage * 5 / 4; }
 
         public static BuildingType RecruitAt(Role role)
@@ -110,25 +118,30 @@ namespace Qingxi
             return role == Role.Worker ? BuildingType.Hall : role == Role.Medic ? BuildingType.Clinic : BuildingType.Barracks;
         }
 
-        public static float TrainingTime(Role role) { return role == Role.Guard ? 5f : 6f; }
-
-        public Building DefaultBarracks()
+        public static float TrainingTime(Role role)
         {
-            return Buildings.Find(b => b.Type == BuildingType.Barracks && b.Alive && b.Ready);
+            return role == Role.Guard ? 5f : role == Role.Crossbowman ? 8f : 6f;
         }
 
-        public int QueueTraining(Building barracks, Role role, int amount)
+        public Building DefaultTrainingBuilding(BuildingType type)
         {
-            if (!IsSoldier(role) || amount <= 0 || Phase == Phase.Won || Phase == Phase.Lost) return 0;
-            if (barracks == null || barracks.Type != BuildingType.Barracks || !barracks.Alive || !barracks.Ready)
+            return Buildings.Find(b => b.Type == type && b.Alive && b.Ready);
+        }
+
+        public int QueueTraining(Building building, Role role, int amount)
+        {
+            if (!UsesTrainingQueue(role) || amount <= 0 || Phase == Phase.Won || Phase == Phase.Lost) return 0;
+            if (!RoleUnlocked(role)) { Alert("进入工坊时代后可训练弩手"); return 0; }
+            BuildingType type = RecruitAt(role);
+            if (building == null || building.Type != type || !building.Alive || !building.Ready)
             {
-                Alert("需要一座已完工的兵营");
+                Alert("需要一座已完工的" + BuildingName(type));
                 return 0;
             }
-            int free = TrainingLimit - barracks.Training.Count;
-            if (free == 0) { Alert("这座兵营的训练队列已满"); return 0; }
-            int population = UnitCap - Population - ReservedPopulation;
-            if (population <= 0) { Alert("村庄人口已满，训练队列也占人口"); return 0; }
+            int free = TrainingLimit - building.Training.Count;
+            if (free <= 0) { Alert("这座" + BuildingName(type) + "的训练队列已满"); return 0; }
+            int population = PopulationLimit - Population - ReservedPopulation;
+            if (population <= 0) { Alert("村庄人口已满，可建造民居"); return 0; }
 
             int[] cost = Cost(role);
             int limit = Math.Min(amount, Math.Min(free, population));
@@ -136,7 +149,7 @@ namespace Qingxi
             for (; queued < limit && CanPay(cost); queued++)
             {
                 Pay(cost);
-                barracks.Training.Add(new TrainingOrder(role));
+                building.Training.Add(new TrainingOrder(role));
             }
             if (queued == 0) Alert("训练资源不足");
             else
@@ -147,45 +160,45 @@ namespace Qingxi
             return queued;
         }
 
-        public bool CancelTraining(Building barracks, int index)
+        public bool CancelTraining(Building building, int index)
         {
-            if (barracks == null || !barracks.Alive || index < 0 || index >= barracks.Training.Count || Phase == Phase.Won || Phase == Phase.Lost) return false;
-            Role role = barracks.Training[index].Role;
+            if (building == null || !building.Alive || index < 0 || index >= building.Training.Count || Phase == Phase.Won || Phase == Phase.Lost) return false;
+            Role role = building.Training[index].Role;
             RefundTraining(role);
-            barracks.Training.RemoveAt(index);
-            if (index == 0) ResetExitCheck(barracks);
+            building.Training.RemoveAt(index);
+            if (index == 0) ResetExitCheck(building);
             Alert("已取消训练" + RoleName(role) + "，资源已退回");
             EventSound = "command";
             return true;
         }
 
-        void UpdateTraining(Building barracks, float dt)
+        void UpdateTraining(Building building, float dt)
         {
-            if (!barracks.Alive)
+            if (!building.Alive)
             {
-                foreach (TrainingOrder item in barracks.Training) RefundTraining(item.Role);
-                barracks.Training.Clear();
-                ResetExitCheck(barracks);
-                Record("兵营被毁，未完成训练的资源已退回。");
+                foreach (TrainingOrder item in building.Training) RefundTraining(item.Role);
+                building.Training.Clear();
+                ResetExitCheck(building);
+                Record(BuildingName(building.Type) + "被毁，未完成训练的资源已退回。");
                 return;
             }
 
-            TrainingOrder order = barracks.Training[0];
+            TrainingOrder order = building.Training[0];
             float length = TrainingTime(order.Role);
             order.Elapsed = Math.Min(length, order.Elapsed + dt * (Age >= Era.Industrial ? 1.25f : 1));
-            if (order.Elapsed < length || Elapsed < barracks.NextExitCheck) return;
+            if (order.Elapsed < length || Elapsed < building.NextExitCheck) return;
 
-            PointF exit = FindSpawn(barracks);
+            PointF exit = FindSpawn(building);
             if (exit.IsEmpty)
             {
-                barracks.ExitBlocked = true;
-                barracks.NextExitCheck = Elapsed + .24f;
+                building.ExitBlocked = true;
+                building.NextExitCheck = Elapsed + .24f;
                 return;
             }
 
-            barracks.Training.RemoveAt(0);
-            ResetExitCheck(barracks);
-            FinishRecruitment(order.Role, barracks, exit);
+            building.Training.RemoveAt(0);
+            ResetExitCheck(building);
+            FinishRecruitment(order.Role, building, exit);
         }
 
         void RefundTraining(Role role)
@@ -194,22 +207,25 @@ namespace Qingxi
             for (int i = 0; i < cost.Length; i++) Bank[i] += cost[i];
         }
 
-        static void ResetExitCheck(Building barracks)
+        static void ResetExitCheck(Building building)
         {
-            barracks.ExitBlocked = false;
-            barracks.NextExitCheck = 0;
+            building.ExitBlocked = false;
+            building.NextExitCheck = 0;
         }
 
-        public bool SetRally(Building barracks, PointF? location)
+        public bool SetRally(Building building, PointF? location)
         {
-            if (barracks == null || barracks.Type != BuildingType.Barracks || !barracks.Alive || !barracks.Ready)
+            if (building == null || !building.SupportsRally) return false;
+            string name = BuildingName(building.Type);
+            if (!building.Alive || !building.Ready)
             {
-                Alert("请先完成兵营建造");
+                Alert("需要一座已完工的" + name);
                 return false;
             }
-            barracks.Rally = location.HasValue ? (PointF?)WalkableGoal(location.Value) : null;
-            Alert(barracks.Rally.HasValue ? "兵营集结点已设定，新兵会自动前往" : "兵营集结点已取消");
-            if (barracks.Rally.HasValue) AddEffect(barracks.Rally.Value, barracks.Rally.Value, .63f, EffectKind.MoveOrder);
+            building.Rally = location.HasValue ? (PointF?)WalkableGoal(location.Value) : null;
+            string recruits = building.Type == BuildingType.Clinic ? "新招募的医护兵" : "新兵";
+            Alert(name + (building.Rally.HasValue ? "集结点已设定，" + recruits + "会自动前往" : "集结点已取消"));
+            if (building.Rally.HasValue) AddEffect(building.Rally.Value, building.Rally.Value, .63f, EffectKind.MoveOrder);
             EventSound = "command";
             return true;
         }
@@ -286,13 +302,14 @@ namespace Qingxi
             return best;
         }
 
-        const float FieldHealRange = 69, MedicSearchRange = 128;
+        const float FieldHealRange = 69, MedicSearchRange = 128, AdvancedRescueRange = 256;
 
         void Triage(Unit medic, float dt)
         {
             if (Elapsed >= medic.SeekAt)
             {
                 medic.SeekAt = Elapsed + .28f;
+                if (HasTech(Tech.Medicine) && StartMedicRescue(medic, FindAdvancedCasualty(medic))) return;
                 medic.Engaged = FindPatientInRange(medic) ?? NearestUnit(medic.Pos, u => IsWoundedAlly(medic, u) &&
                     DistanceSquared(medic.Pos, u.Pos) <= MedicSearchRange * MedicSearchRange &&
                     DistanceSquared(medic.Anchor, u.Pos) <= MedicSearchRange * MedicSearchRange);
@@ -311,7 +328,7 @@ namespace Qingxi
             if (CanHeal(medic, patient)) ApplyFieldHeal(medic, patient);
             else if (IsWoundedAlly(medic, patient) && DistanceSquared(medic.Anchor, patient.Pos) <= MedicSearchRange * MedicSearchRange)
                 Approach(medic, patient.Pos, FieldHealRange - 6, dt);
-            else if (DistanceSquared(medic.Pos, medic.Anchor) > 9 * 9)
+            else if (!LootAutomatically(medic, dt, true) && DistanceSquared(medic.Pos, medic.Anchor) > 9 * 9)
                 Approach(medic, medic.Anchor, 7, dt);
         }
 
@@ -319,6 +336,44 @@ namespace Qingxi
         {
             return unit != null && !unit.Enemy && unit.Down && !unit.Dead && unit.Carrier == null && unit.InClinic == null &&
                 !Units.Exists(helper => helper.Active && helper.Job == Job.Rescue && helper.Target == unit);
+        }
+
+        bool CheckAdvancedRescue(Unit medic)
+        {
+            if (!HasTech(Tech.Medicine) || Elapsed < medic.SeekAt) return false;
+            medic.SeekAt = Elapsed + .28f + medic.Id % 4 * .02f;
+            return StartMedicRescue(medic, FindAdvancedCasualty(medic));
+        }
+
+        Unit FindAdvancedCasualty(Unit medic)
+        {
+            Unit casualty = null;
+            float leastTime = float.MaxValue;
+            foreach (Unit ally in Units)
+            {
+                if (!ally.Down || DistanceSquared(medic.Pos, ally.Pos) > AdvancedRescueRange * AdvancedRescueRange ||
+                    (medic.Job == Job.Idle && DistanceSquared(medic.Anchor, ally.Pos) > AdvancedRescueRange * AdvancedRescueRange) ||
+                    !CanRescue(ally)) continue;
+                float time = ally.Bleed - Math.Max(0, Distance(medic.Pos, ally.Pos) - 20) / medic.Speed;
+                if (time < 0 || time >= leastTime) continue;
+                leastTime = time;
+                casualty = ally;
+            }
+            return casualty;
+        }
+
+        bool StartMedicRescue(Unit medic, Unit casualty)
+        {
+            if (casualty == null || ClinicNear(casualty.Pos) == null) return false;
+            PointF destination = medic.Job == Job.Idle ? medic.Anchor : medic.TargetPoint;
+            if (medic.SupportSquad == null)
+            {
+                medic.RescueResumeJob = medic.Job == Job.Escort ? Job.Escort : Job.Move;
+                medic.RescueResumeAlly = medic.Target as Unit;
+            }
+            Assign(medic, Job.Rescue, casualty, destination, keepSupport: true);
+            Record("医护兵前往救援倒地队友。");
+            return true;
         }
 
         void Escort(Unit medic, float dt)
@@ -330,6 +385,7 @@ namespace Qingxi
                 else Idle(medic);
                 return;
             }
+            if (CheckAdvancedRescue(medic)) return;
             medic.TargetPoint = ally.Pos;
             Approach(medic, ally.Pos, 40, dt);
             Aid(medic, ally);
@@ -343,19 +399,15 @@ namespace Qingxi
             {
                 medic.SeekAt = Elapsed + .25f + medic.Id % 4 * .02f;
                 Unit casualty = FindSquadCasualty(medic);
-                if (casualty != null && ClinicNear(casualty.Pos) != null)
-                {
-                    Assign(medic, Job.Rescue, casualty, medic.TargetPoint, keepSupport: true);
-                    Record("医护兵前往救援倒地队友。");
-                    return;
-                }
+                if (casualty == null && HasTech(Tech.Medicine)) casualty = FindAdvancedCasualty(medic);
+                if (StartMedicRescue(medic, casualty)) return;
                 medic.Engaged = teammate = FindSupportTeammate(medic);
             }
             if (teammate == null)
             {
                 if (Array.Exists(medic.SupportSquad, u => u != null && u != medic && !u.Dead && (u.Role != Role.Medic || !u.Active)))
                 {
-                    if (medic.SupportMoveOrder) Approach(medic, medic.TargetPoint, 8, dt);
+                    if (medic.SupportMoveOrder || medic.SupportHoldOrder) Approach(medic, medic.TargetPoint, 8, dt);
                     Aid(medic, null);
                 }
                 else Idle(medic);
@@ -363,7 +415,7 @@ namespace Qingxi
             }
 
             PointF forward = PointF.Empty;
-            if (teammate.Job == Job.Move || teammate.Job == Job.Attack || teammate.Job == Job.AttackMove)
+            if (teammate.Job == Job.Move || teammate.Job == Job.Attack || teammate.Job == Job.AttackMove || teammate.Job == Job.Hold)
                 forward = Plus(teammate.TargetPoint, -teammate.Pos.X, -teammate.Pos.Y);
             if (!medic.SupportMoveOrder)
             {

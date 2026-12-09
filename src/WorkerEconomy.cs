@@ -100,6 +100,7 @@ namespace Qingxi
         {
             object target = null;
             destination = PointF.Empty;
+            if (Bank[(int)resource] >= StorageLimit) return null;
             float best = float.MaxValue;
             foreach (Building site in Buildings)
             {
@@ -130,7 +131,7 @@ namespace Qingxi
 
         float WorkDistance(PointF from, PointF point, object target)
         {
-            float score = Distance(from, point) + Distance(Hall.Pos, point) * .55f;
+            float score = Distance(from, point) + Distance(StorageNear(point).Pos, point) * .55f;
             foreach (Unit worker in Units)
                 if (worker.Active && worker.Role == Role.Worker && worker.Target == target) score += 95;
             return score;

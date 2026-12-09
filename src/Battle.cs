@@ -5,10 +5,10 @@ using System.Runtime.Serialization;
 
 namespace Qingxi
 {
-    enum Role { Worker, Guard, Archer, Medic, Raider, Skirmisher, Brute, Siege }
-    enum BuildingType { Hall, Clinic, Tower, Barracks, Wall, Farm, Grove, Quarry, Pulse }
+    enum Role { Worker, Guard, Archer, Medic, Raider, Skirmisher, Brute, Siege, Pikeman, Crossbowman }
+    enum BuildingType { Hall, Clinic, Tower, Barracks, Wall, Farm, Grove, Quarry, Pulse, Warehouse, House }
     enum Resource { Wood, Stone, Food }
-    enum Job { Idle, Move, Gather, Farm, Rescue, Carry, Treat, Escort, Attack, AttackMove, Return, Pickup, Replant, SquadSupport }
+    enum Job { Idle, Move, Gather, Farm, Rescue, Carry, Treat, Escort, Attack, AttackMove, Return, Pickup, Replant, SquadSupport, Hold }
     enum Phase { Ready, Raid, Won, Lost }
     enum EffectKind { Arrow, Slash, MoveOrder, Text, AttackOrder, Sparks, Dust, Heal, Pulse }
 
@@ -33,13 +33,20 @@ namespace Qingxi
         [DataMember] public Unit Carrier, Passenger, Engaged;
         [DataMember(EmitDefaultValue = false)] public Unit[] SupportSquad;
         [DataMember(EmitDefaultValue = false)] public bool SupportMoveOrder;
+        [DataMember(EmitDefaultValue = false)] public bool SupportHoldOrder;
+        [DataMember(EmitDefaultValue = false)] public Job RescueResumeJob;
+        [DataMember(EmitDefaultValue = false)] public Unit RescueResumeAlly;
+        [DataMember(EmitDefaultValue = false)] public Unit[] MarchSquad;
         [DataMember(EmitDefaultValue = false)] public Unit[] ReturnSquad;
+        [DataMember(EmitDefaultValue = false)] public int RaidOrigin;
         [DataMember] public Building InClinic;
 
         public PointF PathGoal;
         public int PathCell = -1, PathVersion = -1;
         public float RepathAt, PathReach;
         public Queue<PointF> Route = new Queue<PointF>();
+        public Equipment LootTarget;
+        public float NextLootCheck;
 
         [OnDeserializing]
         void ResetNavigation(StreamingContext unused)
@@ -49,9 +56,9 @@ namespace Qingxi
             Route = new Queue<PointF>();
         }
 
-        public bool Enemy { get { return Role >= Role.Raider; } }
+        public bool Enemy { get { return Battle.IsEnemyRole(Role); } }
         public bool Active { get { return !Dead && !Down && InClinic == null; } }
-        public bool Ranged { get { return Role == Role.Archer || Role == Role.Skirmisher || Role == Role.Siege; } }
+        public bool Ranged { get { return Role == Role.Archer || Role == Role.Crossbowman || Role == Role.Skirmisher || Role == Role.Siege; } }
     }
 
     [DataContract]
@@ -71,6 +78,7 @@ namespace Qingxi
         [DataMember] public bool ExitBlocked;
         public bool Ready { get { return Progress >= 1; } }
         public bool Alive { get { return Hp > 0; } }
+        public bool SupportsRally { get { return Type == BuildingType.Barracks || Type == BuildingType.Clinic; } }
 
         public Building() { Training = new List<TrainingOrder>(); }
     }
@@ -101,11 +109,12 @@ namespace Qingxi
 
     partial class Battle
     {
-        public const int Cols = 44, Rows = 26, Cell = 32;
+        public const int Cols = 52, Rows = 30, Cell = 32;
+        const int MapRevision = 1;
         public const int Width = Cell * Cols, Height = Cell * Rows;
-        public const int FinalWave = 8, UnitCap = 28;
+        public const int FinalWave = 8, UnitCap = 40;
         public const int WaveBreakSeconds = 32;
-        public static readonly PointF[] Entrances = { new PointF(Width - 20, 254), new PointF(550, 19), new PointF(Width - 23, 700) };
+        public static readonly PointF[] Entrances = { new PointF(Width - 20, 254), new PointF(550, 19), new PointF(Width - 23, Height - 132) };
         public static readonly string[] EntranceNames = { "东侧驿道", "北侧山口", "东南河谷" };
         public readonly List<Unit> Units = new List<Unit>();
         public readonly List<Building> Buildings = new List<Building>();
@@ -132,10 +141,14 @@ namespace Qingxi
         float spawnClock;
         int spawned, serial, revision, searching, heapCount, routeBudget, randomDraws;
 
-        public Battle()
+        public Battle() : this(0) { }
+
+        public Battle(int stage, Battle previous = null)
         {
-            Hall = AddBuilding(BuildingType.Hall, new PointF(470, 310), true);
-            AddBuilding(BuildingType.Clinic, new PointF(478, 438), true);
+            StageIndex = stage;
+            Hall = AddBuilding(BuildingType.Hall, Field.Hall, true);
+            AddBuilding(BuildingType.Clinic, Field.Clinic, true);
+            if (stage > 0) { SetUpOutpost(previous); return; }
             AddDeposit(Resource.Wood, 315, 139, 420, 32);
             AddDeposit(Resource.Wood, 313, 510, 360, 29);
             AddDeposit(Resource.Wood, 928, 114, 350, 29);
@@ -146,6 +159,7 @@ namespace Qingxi
             AddDeposit(Resource.Food, 360, 382, 340, 28);
             AddDeposit(Resource.Food, 592, 484, 360, 28);
             AddDeposit(Resource.Food, 1020, 654, 360, 28);
+            AddOuterDeposits();
             RebuildNav();
             AddUnit(Role.Worker, new PointF(357, 252));
             AddUnit(Role.Worker, new PointF(384, 277));
@@ -164,9 +178,9 @@ namespace Qingxi
             Record("首波敌军将在 60 秒后抵达。");
         }
 
-        public int NextEntrance { get { return Wave % Entrances.Length; } }
-        public int ActiveEntrance { get { return Math.Max(0, Wave - 1) % Entrances.Length; } }
-        public int SecondEntrance { get { return (ActiveEntrance + 1) % Entrances.Length; } }
+        public int NextEntrance { get { return RaidEntrance(Wave + 1, 0); } }
+        public int ActiveEntrance { get { return RaidEntrance(Wave, 0); } }
+        public int SecondEntrance { get { return RaidEntrance(Wave, 2); } }
         public int Cleared { get { return Phase == Phase.Raid || Phase == Phase.Lost ? Math.Max(0, Wave - 1) : Wave; } }
         public int Enemies { get { return CountLiving(true) + reinforcements.Count; } }
         public int Population { get { return CountLiving(false); } }
@@ -178,6 +192,8 @@ namespace Qingxi
             return count;
         }
 
+        public static bool IsEnemyRole(Role role) { return role >= Role.Raider && role <= Role.Siege; }
+
         public static string RoleName(Role role)
         {
             switch (role)
@@ -186,6 +202,8 @@ namespace Qingxi
                 case Role.Guard: return "刀盾兵";
                 case Role.Archer: return "弓手";
                 case Role.Medic: return "医护兵";
+                case Role.Pikeman: return "长矛兵";
+                case Role.Crossbowman: return "弩手";
                 case Role.Raider: return "袭击者";
                 case Role.Skirmisher: return "游弓手";
                 case Role.Siege: return "破城机";
@@ -205,6 +223,8 @@ namespace Qingxi
                 case BuildingType.Grove: return "林场";
                 case BuildingType.Quarry: return "采石场";
                 case BuildingType.Pulse: return "脉冲塔";
+                case BuildingType.Warehouse: return "仓库";
+                case BuildingType.House: return "民居";
                 default: return "木栅栏";
             }
         }
@@ -225,6 +245,8 @@ namespace Qingxi
                 case BuildingType.Grove: return new[] { 30, 8, 0 };
                 case BuildingType.Quarry: return new[] { 45, 5, 0 };
                 case BuildingType.Pulse: return new[] { 90, 58, 16 };
+                case BuildingType.Warehouse: return new[] { 48, 18, 0 };
+                case BuildingType.House: return new[] { 32, 8, 0 };
                 default: return new[] { 18, 6, 0 };
             }
         }
@@ -233,6 +255,8 @@ namespace Qingxi
         {
             if (role == Role.Guard) return new[] { 18, 0, 38 };
             if (role == Role.Archer) return new[] { 30, 0, 32 };
+            if (role == Role.Pikeman) return new[] { 22, 8, 34 };
+            if (role == Role.Crossbowman) return new[] { 35, 16, 38 };
             if (role == Role.Medic) return new[] { 12, 0, 38 };
             return new[] { 0, 0, 28 };
         }
@@ -247,6 +271,8 @@ namespace Qingxi
                 case BuildingType.Barracks: return 34;
                 case BuildingType.Farm: case BuildingType.Grove: case BuildingType.Quarry: return 26;
                 case BuildingType.Pulse: return 20;
+                case BuildingType.Warehouse: return 25;
+                case BuildingType.House: return 22;
                 default: return 15;
             }
         }
@@ -260,7 +286,6 @@ namespace Qingxi
         static float Limit(float value, float max) { return Math.Max(12, Math.Min(max - 12, value)); }
         static int Index(PointF p) { return Math.Min(Cols - 1, Math.Max(0, (int)(p.X / Cell))) + Cols * Math.Min(Rows - 1, Math.Max(0, (int)(p.Y / Cell))); }
         static PointF Center(int i) { return new PointF((i % Cols) * Cell + 16, (i / Cols) * Cell + 16); }
-        static bool Water(PointF p) { return Math.Abs(p.X - RiverX(p.Y)) < 46 && !Bridge(p.Y); }
 
         Building AddBuilding(BuildingType type, PointF p, bool ready)
         {
@@ -275,6 +300,13 @@ namespace Qingxi
             Deposits.Add(new Deposit { Type = type, Pos = new PointF(x, y), Stock = stock, Capacity = stock, Radius = radius });
         }
 
+        void AddOuterDeposits()
+        {
+            AddDeposit(Resource.Wood, 1500, 383, 300, 30);
+            AddDeposit(Resource.Stone, 1523, 632, 260, 25);
+            AddDeposit(Resource.Food, 1275, 864, 290, 28);
+        }
+
         Unit AddUnit(Role role, PointF p)
         {
             int hp, damage, speed, reach;
@@ -283,17 +315,20 @@ namespace Qingxi
                 case Role.Worker: hp = 52; damage = 0; speed = 74; reach = 0; break;
                 case Role.Guard: hp = 108; damage = 22; speed = 81; reach = 23; break;
                 case Role.Archer: hp = 66; damage = 16; speed = 79; reach = 143; break;
+                case Role.Pikeman: hp = 96; damage = 18; speed = 77; reach = 40; break;
+                case Role.Crossbowman: hp = 74; damage = 24; speed = 73; reach = 168; break;
                 case Role.Medic: hp = 62; damage = 0; speed = 88; reach = 0; break;
                 case Role.Raider: hp = 70; damage = 13; speed = 60; reach = 23; break;
                 case Role.Skirmisher: hp = 54; damage = 12; speed = 55; reach = 127; break;
                 case Role.Siege: hp = 118; damage = 18; speed = 38; reach = 126; break;
                 default: hp = 135; damage = 21; speed = 44; reach = 28; break;
             }
-            if (role >= Role.Raider && Wave > 1)
+            int raidStrength = Wave - 1 + StageIndex * 2;
+            if (IsEnemyRole(role) && raidStrength > 0)
             {
-                hp += hp * (Wave - 1) / 12;
-                damage += (Wave - 1) * 2;
-                speed += Wave - 1;
+                hp += hp * raidStrength / 12;
+                damage += raidStrength * 2;
+                speed += raidStrength;
             }
             var unit = new Unit { Id = ++serial, Role = role, Pos = p, PreviousPos = p, Anchor = p, Hp = hp, MaxHp = hp, BaseHp = hp, Damage = damage, BaseDamage = damage, Speed = speed, Reach = reach, BaseReach = reach, Radius = role == Role.Brute || role == Role.Siege ? 12 : 8, Cooldown = (float)SampleRandom() * .5f };
             ApplyUpgrades(unit, true);
@@ -318,8 +353,10 @@ namespace Qingxi
         public string PlacementError(BuildingType type, PointF p)
         {
             float r = Radius(type);
-            if (p.X < 251 || p.X > Width - 60 || p.Y < 51 || p.Y > Height - 45) return "请在村庄一侧的空地上建造";
-            if (Water(p) || Deposits.Exists(d => Distance(d.Pos, p) < r + d.Radius + 9)) return "这里有地形或资源点";
+            if (p.X < (Field.Classic ? 251 : 51) || p.X > Width - 60 || p.Y < 51 || p.Y > Height - 45) return "请在战场空地上建造";
+            if (Field.Blocks(p) || (!Field.Classic && (Field.Blocks(Plus(p, r, 0)) || Field.Blocks(Plus(p, -r, 0)) ||
+                Field.Blocks(Plus(p, 0, r)) || Field.Blocks(Plus(p, 0, -r)))) ||
+                Deposits.Exists(d => Distance(d.Pos, p) < r + d.Radius + 9)) return "这里有地形或资源点";
             if (Buildings.Exists(b => b.Alive && Distance(b.Pos, p) < b.Radius + r + (type == BuildingType.Wall && b.Type == BuildingType.Wall ? 0 : 8))) return "此处与现有建筑重叠";
             if (Units.Exists(u => !u.Dead && u.Carrier == null && u.InClinic == null && Distance(u.Pos, p) < r + u.Radius + 3)) return "请先移开施工位置上的单位";
             if (type == BuildingType.Quarry && QuarrySource(p) == null) return "采石场必须靠近仍有储量的石矿";
@@ -328,11 +365,11 @@ namespace Qingxi
 
         public Unit Recruit(Role role, Building preferred)
         {
-            if (IsSoldier(role) || role >= Role.Raider) return null;
+            if (role != Role.Worker) return null;
             BuildingType type = RecruitAt(role);
             Building building = preferred != null && preferred.Type == type && preferred.Alive && preferred.Ready ? preferred : Buildings.Find(b => b.Type == type && b.Alive && b.Ready);
             if (building == null) { Alert("需要一座已完工的" + BuildingName(type)); return null; }
-            if (Population + ReservedPopulation >= UnitCap) { Alert("村庄人口已满，训练队列也占人口"); return null; }
+            if (Population + ReservedPopulation >= PopulationLimit) { Alert("村庄人口已满，可建造民居"); return null; }
             int[] cost = Cost(role);
             if (!CanPay(cost)) { Alert("招募资源不足"); return null; }
             PointF exit = FindSpawn(building);
@@ -345,7 +382,7 @@ namespace Qingxi
         {
             Unit unit = AddUnit(role, exit);
             if (building.Rally.HasValue) Assign(unit, Job.Move, null, WalkableGoal(building.Rally.Value));
-            Record(RoleName(role) + (IsSoldier(role) ? "训练完成。" : "已加入村庄。"));
+            Record(RoleName(role) + (UsesTrainingQueue(role) ? "训练完成。" : "已加入村庄。"));
             EventSound = "complete";
             return unit;
         }
@@ -448,10 +485,20 @@ namespace Qingxi
             Alert(fighters + order + (supporting ? " · 医护兵后排支援" : ""));
         }
 
+        public void HoldOrder(List<Unit> selected, PointF destination, List<Unit> squad)
+        {
+            var troops = selected.FindAll(u => !u.Enemy && u.Active && u.Passenger == null && (u.Damage > 0 || u.Role == Role.Medic));
+            if (!troops.Exists(u => u.Damage > 0)) return;
+            March(troops, Job.Hold, null, destination, squad ?? selected);
+            AddEffect(destination, destination, .75f, EffectKind.MoveOrder);
+            EventSound = "command";
+            Alert("部队前往守位 · 截击后返回守位点");
+        }
+
         bool March(List<Unit> troops, Job job, Unit target, PointF destination, List<Unit> squad = null)
         {
             var carriers = squad == null ? null : squad.FindAll(u => u.Role == Role.Medic && !u.Enemy && u.Active &&
-                u.Passenger != null && squad.Contains(u.Passenger));
+                u.Passenger != null && (squad.Contains(u.Passenger) || (squad.Count > 1 && u.SupportSquad != null)));
             bool carrying = carriers != null && carriers.Count > 0;
             if (troops.Count == 0 && !carrying) return false;
             var medics = troops.FindAll(u => u.Role == Role.Medic);
@@ -463,21 +510,30 @@ namespace Qingxi
             var moving = formation.Count > 0 ? formation : troops.Count > 0 ? troops : carriers;
             foreach (Unit u in moving) center = Plus(center, u.Pos.X / moving.Count, u.Pos.Y / moving.Count);
             if (formation.Count > 0) MarchFormation(formation, job, target, destination, center);
+            var orderedSquad = squad != null && squad.Count > 1
+                ? squad.FindAll(u => !u.Enemy && !u.Dead && (job == Job.Move || u.Damage > 0 || u.Role == Role.Medic)).ToArray() : null;
+            if (orderedSquad != null && orderedSquad.Length < 2) orderedSquad = null;
+            foreach (Unit unit in troops) unit.MarchSquad = orderedSquad;
+            bool movingOrder = job == Job.Move;
+            bool holdingOrder = job == Job.Hold;
+            PointF rally = movingOrder || holdingOrder ? WalkableGoal(destination) : destination;
+            if (orderedSquad != null)
+                foreach (Unit casualty in orderedSquad)
+                    if (casualty.Down) SetSquadReturn(casualty, orderedSquad, rally);
 
             if (supporting)
             {
-                bool movingOrder = job == Job.Move;
                 var teammates = new List<Unit>(troops);
                 if (casualties != null) teammates.AddRange(casualties);
                 if (carrying) teammates.AddRange(carriers);
                 Unit[] roster = teammates.ToArray();
-                PointF rally = movingOrder ? WalkableGoal(destination) : destination;
                 foreach (Unit medic in medics)
                 {
                     Assign(medic, Job.SquadSupport, null, rally);
                     medic.Anchor = center;
                     medic.SupportSquad = roster;
                     medic.SupportMoveOrder = movingOrder;
+                    medic.SupportHoldOrder = holdingOrder;
                 }
                 if (carrying)
                     foreach (Unit medic in carriers)
@@ -486,11 +542,8 @@ namespace Qingxi
                         medic.TargetPoint = rally;
                         medic.SupportSquad = roster;
                         medic.SupportMoveOrder = movingOrder;
-                        SetSquadReturn(medic.Passenger, roster, rally);
+                        medic.SupportHoldOrder = holdingOrder;
                     }
-                if (casualties != null)
-                    foreach (Unit casualty in casualties)
-                        if (casualty.InClinic != null) SetSquadReturn(casualty, roster, rally);
             }
             return supporting;
         }
@@ -536,12 +589,17 @@ namespace Qingxi
             u.AutoTask = false;
             u.Target = target;
             u.Engaged = null;
+            u.LootTarget = null;
             if (!keepSupport)
             {
                 u.SupportSquad = null;
                 u.SupportMoveOrder = false;
+                u.SupportHoldOrder = false;
+                u.RescueResumeJob = Job.Idle;
+                u.RescueResumeAlly = null;
             }
             if (job != Job.Return) u.ReturnSquad = null;
+            if (job == Job.AttackMove) u.Anchor = u.Pos;
             u.TargetPoint = p;
             u.PathCell = -1;
             u.SeekAt = 0;
@@ -557,13 +615,11 @@ namespace Qingxi
             Phase = Phase.Raid;
             spawnClock = 0;
             spawned = 0;
-            int total = 6 + Wave * 2 + (Wave == FinalWave ? 3 : 0);
+            if (StageIndex == 0 && Wave == ReportedWave) WaveSevenReport = new WaveBattleReport(this, false);
+            int total = StageIndex == 0 ? WaveEnemyCount(Wave) : 6 + StageIndex * 4 + Wave * (StageIndex + 2) + (Wave == StageWaves ? 3 : 0);
             for (int i = 0; i < total; i++)
-            {
-                Role role = Wave >= 5 && i % 6 == 5 ? Role.Siege : Wave >= 3 && i % (Wave >= 7 ? 3 : 5) == 1 ? Role.Brute : Wave >= 2 && i % 4 == 2 ? Role.Skirmisher : Role.Raider;
-                reinforcements.Enqueue(role);
-            }
-            Alert("第 " + Wave + " 波 · " + EntranceNames[ActiveEntrance] + (Wave >= 6 ? "与" + EntranceNames[SecondEntrance] : "来袭"));
+                reinforcements.Enqueue(WaveEnemyRole(Wave + StageIndex * 2, i));
+            Alert("第 " + Wave + " 波 · " + Field.EntranceNames[ActiveEntrance] + (SplitAttack(Wave) ? "与" + Field.EntranceNames[SecondEntrance] : "来袭"));
             Record("第 " + Wave + " 波敌军开始进攻。");
             EventSound = "raid";
         }
@@ -587,9 +643,13 @@ namespace Qingxi
                 spawnClock -= dt;
                 if (spawnClock <= 0)
                 {
-                    int entrance = Wave >= 6 && spawned % 3 == 2 ? SecondEntrance : ActiveEntrance;
-                    PointF p = Entrances[entrance];
-                    AddUnit(reinforcements.Dequeue(), Plus(p, entrance == 1 ? (NextRandom(53) - 26) : NextRandom(13), entrance == 1 ? NextRandom(9) : NextRandom(67) - 33));
+                    int entrance = RaidEntrance(Wave, spawned);
+                    PointF p = Field.Entrances[entrance];
+                    bool fromTop = p.Y < 35;
+                    PointF spawn = Plus(p, fromTop ? NextRandom(53) - 26 : NextRandom(13), fromTop ? NextRandom(9) : NextRandom(67) - 33);
+                    if (StageIndex > 0) spawn = new PointF(Limit(spawn.X, Width), Limit(spawn.Y, Height));
+                    Unit enemy = AddUnit(reinforcements.Dequeue(), spawn);
+                    if (StageIndex == 0 && Wave == ReportedWave) enemy.RaidOrigin = entrance + 1;
                     spawnClock = Math.Max(.48f, 1.13f - Wave * .077f);
                     spawned++;
                 }
@@ -641,29 +701,36 @@ namespace Qingxi
             }
             if (!Hall.Alive)
             {
+                FinishWaveSeven(false);
                 Phase = Phase.Lost;
                 EventSound = "raid";
             }
             else if (Phase == Phase.Raid && reinforcements.Count == 0 && !Units.Exists(u => u.Enemy && !u.Dead))
             {
+                FinishWaveSeven(true);
                 EventSound = "complete";
-                if (Wave == FinalWave) { Phase = Phase.Won; return; }
-                int wood = 26 + Wave * 8, stone = 12 + Wave * 5, food = 24 + Wave * 6;
-                Bank[0] += wood; Bank[1] += stone; Bank[2] += food;
+                if (Wave == StageWaves) { Phase = Phase.Won; return; }
+                int wood = Store(Resource.Wood, 26 + Wave * 8), stone = Store(Resource.Stone, 12 + Wave * 5), food = Store(Resource.Food, 24 + Wave * 6);
                 Phase = Phase.Ready;
                 Countdown = WaveBreakSeconds;
-                Alert("击退第 " + Wave + " 波 · 补给已送达");
+                Alert("击退第 " + Wave + " 波" + (wood + stone + food == 0 ? " · 库存已满" : " · 补给已送达"));
                 Record("获得补给：木材 " + wood + "、石料 " + stone + "、粮食 " + food + "。");
             }
         }
 
         void UpdateFriendly(Unit u, float dt)
         {
+            if (u.Job != Job.Idle && u.Job != Job.Pickup && u.Passenger == null && u.Role != Role.Worker)
+                LootAutomatically(u, dt, false);
             switch (u.Job)
             {
                 case Job.Move:
                 case Job.Return:
-                    if (u.Role == Role.Medic) Aid(u, null);
+                    if (u.Role == Role.Medic)
+                    {
+                        if (u.Job == Job.Move && CheckAdvancedRescue(u)) break;
+                        Aid(u, null);
+                    }
                     bool rejoining = u.Job == Job.Return && u.ReturnSquad != null && ReturnToSquad(u, dt);
                     if (!rejoining && Approach(u, u.TargetPoint, 6, dt)) Idle(u);
                     else if (u.Damage > 0 && u.Cooldown <= 0)
@@ -679,6 +746,7 @@ namespace Qingxi
                 case Job.Rescue: Rescue(u, dt); break;
                 case Job.Escort: Escort(u, dt); break;
                 case Job.SquadSupport: SupportSquad(u, dt); break;
+                case Job.Hold: HoldPosition(u, dt); break;
                 case Job.Carry:
                 case Job.Treat: GoToClinic(u, dt); break;
                 case Job.Attack:
@@ -697,9 +765,11 @@ namespace Qingxi
                     Unit target = Seek(u, patrol + 30, u.Anchor, patrol);
                     if (target != null)
                     {
-                        if (Approach(u, target.Pos, u.Reach, dt)) Attack(u, target, null);
+                        LootAutomatically(u, dt, false);
+                        if (Fight(u, target, u.Anchor, patrol, dt)) break;
                     }
-                    else if (Distance(u.Pos, u.Anchor) > 9) Approach(u, u.Anchor, 7, dt);
+                    else if (LootAutomatically(u, dt, true)) break;
+                    if (Distance(u.Pos, u.Anchor) > 9) Approach(u, u.Anchor, 7, dt);
                     break;
             }
         }
@@ -723,18 +793,55 @@ namespace Qingxi
             }
             float scan = u.Ranged ? Math.Max(187, u.Reach + 24) : 166;
             Unit opponent = u.Job == Job.Attack ? Seek(u, scan + 48, u.TargetPoint, 240) : Seek(u, scan, u.Pos, scan);
-            if (opponent != null)
-            {
-                if (Approach(u, opponent.Pos, u.Reach, dt)) Attack(u, opponent, null);
-                if (u.Moving || DistanceSquared(u.Pos, opponent.Pos) <= u.Reach * u.Reach) return;
-            }
+            PointF retreatCenter = u.Job == Job.AttackMove ? u.Pos : u.TargetPoint;
+            if (opponent != null && Fight(u, opponent, retreatCenter, u.Job == Job.AttackMove ? 40 : 240, dt)) return;
             if (Approach(u, u.TargetPoint, 6, dt)) Idle(u);
+        }
+
+        void HoldPosition(Unit unit, float dt)
+        {
+            float radius = unit.Ranged ? Math.Max(unit.Reach + 18, 94) : 84;
+            if (DistanceSquared(unit.Pos, unit.TargetPoint) <= radius * radius)
+            {
+                Unit target = Seek(unit, radius + 28, unit.TargetPoint, radius);
+                if (target != null && Fight(unit, target, unit.TargetPoint, radius, dt)) return;
+            }
+            Approach(unit, unit.TargetPoint, 7, dt);
+        }
+
+        bool Fight(Unit unit, Unit target, PointF center, float leash, float dt)
+        {
+            float distance = Distance(unit.Pos, target.Pos);
+            if (unit.Ranged && !target.Ranged && unit.Cooldown > .15f && distance > .1f && distance < 49)
+            {
+                float scale = 14 / distance;
+                PointF back = Plus(unit.Pos, (unit.Pos.X - target.Pos.X) * scale, (unit.Pos.Y - target.Pos.Y) * scale);
+                if (back.X == Limit(back.X, Width) && back.Y == Limit(back.Y, Height) &&
+                    DistanceSquared(back, center) <= leash * leash && WithinAttackRoute(unit, back) && ClearSegment(unit.Pos, back))
+                {
+                    Approach(unit, back, 0, dt);
+                    return unit.Moving;
+                }
+            }
+            if (Approach(unit, target.Pos, unit.Reach, dt)) { Attack(unit, target, null); return true; }
+            return unit.Moving;
+        }
+
+        static bool WithinAttackRoute(Unit unit, PointF point)
+        {
+            if (unit.Job != Job.AttackMove) return true;
+            float dx = unit.TargetPoint.X - unit.Anchor.X, dy = unit.TargetPoint.Y - unit.Anchor.Y;
+            float lengthSquared = dx * dx + dy * dy;
+            float progress = lengthSquared < 1 ? 0 : Math.Max(0, Math.Min(1,
+                ((point.X - unit.Anchor.X) * dx + (point.Y - unit.Anchor.Y) * dy) / lengthSquared));
+            return DistanceSquared(point, Plus(unit.Anchor, dx * progress, dy * progress)) <= 146 * 146;
         }
 
         Unit Seek(Unit u, float distance, PointF center, float leash)
         {
             Unit target = u.Engaged;
-            if (target != null && (!target.Active || DistanceSquared(u.Pos, target.Pos) > distance * distance || DistanceSquared(center, target.Pos) > leash * leash))
+            if (target != null && (!target.Active || DistanceSquared(u.Pos, target.Pos) > distance * distance ||
+                DistanceSquared(center, target.Pos) > leash * leash || !WithinAttackRoute(u, target.Pos)))
                 u.Engaged = target = null;
             if (Elapsed >= u.SeekAt)
             {
@@ -746,15 +853,27 @@ namespace Qingxi
 
         Unit FindOpponent(Unit u, float distance, PointF center, float leash)
         {
-            float closest = distance * distance, leashSquared = leash * leash;
+            float searchSquared = distance * distance, leashSquared = leash * leash, reachSquared = u.Reach * u.Reach;
+            float bestScore = float.MaxValue;
+            bool enemy = u.Enemy, bestInRange = false;
             Unit best = null;
             foreach (Unit v in Units)
             {
-                if (!v.Active || v.Enemy == u.Enemy) continue;
+                if (!v.Active || v.Enemy == enemy) continue;
                 float d = DistanceSquared(u.Pos, v.Pos);
-                if (d >= closest || DistanceSquared(center, v.Pos) > leashSquared) continue;
+                if (d > searchSquared || DistanceSquared(center, v.Pos) > leashSquared || !WithinAttackRoute(u, v.Pos)) continue;
+                bool inRange = d <= reachSquared;
+                float score = d;
+                if (!enemy)
+                {
+                    if (bestInRange && !inRange) continue;
+                    if (CounterBonus(u.Role, v.Role) > 0) score *= .68f;
+                    score += Math.Min(v.Hp, 120) * 4;
+                }
+                if (score >= bestScore && (enemy || bestInRange == inRange)) continue;
                 best = v;
-                closest = d;
+                bestScore = score;
+                bestInRange = inRange;
             }
             return best;
         }
@@ -787,12 +906,15 @@ namespace Qingxi
 
         void DepositCargo(Unit u, float dt)
         {
-            if (!Approach(u, Hall.Pos, Hall.Radius + 22, dt)) return;
-            Bank[(int)u.CargoType] += u.Cargo;
-            Gathered += u.Cargo;
-            if (u.FromFarm) FarmFood += u.Cargo;
-            AddEffect(u.Pos, u.Pos, 1.1f, EffectKind.Text, "+" + u.Cargo);
-            u.Cargo = 0;
+            Building storage = StorageNear(u.Pos);
+            if (!Approach(u, storage.Pos, storage.Radius + 22, dt)) return;
+            int stored = Store(u.CargoType, u.Cargo);
+            if (stored == 0) return;
+            Gathered += stored;
+            if (u.FromFarm) FarmFood += stored;
+            AddEffect(u.Pos, u.Pos, 1.1f, EffectKind.Text, "+" + stored);
+            u.Cargo -= stored;
+            if (u.Cargo > 0) return;
             u.FromFarm = false;
             if (u.AutoTask && u.Automation == WorkerMode.Balanced && Elapsed >= u.ReviewWorkAt) Idle(u);
         }
@@ -806,7 +928,7 @@ namespace Qingxi
             if (!Approach(u, casualty.Pos, 20, dt)) return;
             casualty.Carrier = u;
             u.Passenger = casualty;
-            if (u.SupportSquad != null)
+            if (casualty.ReturnSquad == null && u.SupportSquad != null && Array.IndexOf(u.SupportSquad, casualty) >= 0)
             {
                 // Older attack orders stored fighters only. Keep the medic as a return point if everyone else is down.
                 if (Array.IndexOf(u.SupportSquad, u) < 0)
@@ -816,13 +938,14 @@ namespace Qingxi
                 }
                 SetSquadReturn(casualty, u.SupportSquad, u.TargetPoint);
             }
-            Assign(u, Job.Carry, clinic, u.SupportSquad != null ? u.TargetPoint : clinic.Pos, keepSupport: true);
+            Assign(u, Job.Carry, clinic, u.TargetPoint, keepSupport: true);
             Record("伤员正在送往医庐。");
         }
 
         static void ResumeAfterRescue(Unit unit)
         {
             if (unit.SupportSquad != null) Assign(unit, Job.SquadSupport, null, unit.TargetPoint, keepSupport: true);
+            else if (unit.RescueResumeJob != Job.Idle) Assign(unit, unit.RescueResumeJob, unit.RescueResumeAlly, unit.TargetPoint);
             else Idle(unit);
         }
 
@@ -852,7 +975,7 @@ namespace Qingxi
             {
                 clinic = ClinicNear(u.Pos);
                 if (clinic == null) { Drop(u); ResumeAfterRescue(u); return; }
-                Assign(u, u.Job, clinic, u.SupportSquad != null ? u.TargetPoint : clinic.Pos, keepSupport: true);
+                Assign(u, u.Job, clinic, u.TargetPoint, keepSupport: true);
             }
             if (!Approach(u, clinic.Pos, clinic.Radius + 22, dt)) return;
             Unit patient = u.Job == Job.Carry ? u.Passenger : u;
@@ -909,6 +1032,8 @@ namespace Qingxi
             {
                 if (lead.Job == Job.Move || (lead.Job == Job.SquadSupport && lead.SupportMoveOrder))
                     Assign(unit, Job.Move, null, lead.TargetPoint);
+                else if (unit.Damage > 0 && (lead.Job == Job.Hold || (lead.Job == Job.SquadSupport && lead.SupportHoldOrder)))
+                    Assign(unit, Job.Hold, null, lead.TargetPoint);
                 else if (unit.Damage > 0 && (lead.Job == Job.Attack || lead.Job == Job.AttackMove))
                     Assign(unit, lead.Job, lead.Target, lead.TargetPoint);
                 else Idle(unit);
@@ -955,10 +1080,17 @@ namespace Qingxi
             return best;
         }
 
+        static int CounterBonus(Role attacker, Role target)
+        {
+            if (attacker == Role.Pikeman && target == Role.Brute) return 14;
+            if (attacker == Role.Crossbowman && target == Role.Siege) return 12;
+            return 0;
+        }
+
         void Attack(Unit attacker, Unit target, Building building)
         {
             if (attacker.Cooldown > 0) return;
-            attacker.Cooldown = attacker.Ranged ? 1.05f : .86f;
+            attacker.Cooldown = attacker.Role == Role.Crossbowman ? 1.45f : attacker.Ranged ? 1.05f : .86f;
             attacker.Swing = .24f;
             PointF aimed = target == null ? building.Pos : target.Pos;
             attacker.Facing = aimed.X > attacker.Pos.X ? 1 : -1;
@@ -966,10 +1098,13 @@ namespace Qingxi
             if (attacker.Ranged) AddEffect(origin, impact, .24f, attacker.EquipmentEra == (int)Era.Future || attacker.Role == Role.Siege ? EffectKind.Pulse : EffectKind.Arrow, enemy: attacker.Enemy);
             else AddEffect(origin, impact, .24f, EffectKind.Slash, enemy: attacker.Enemy);
             AddEffect(origin, impact, .38f, EffectKind.Sparks, enemy: attacker.Enemy, delay: attacker.Ranged ? .18f : .04f);
-            if (target != null) Hurt(target, attacker.Damage, attacker);
+            if (target != null) Hurt(target, attacker.Damage + CounterBonus(attacker.Role, target.Role), attacker);
             else
             {
+                int hpBefore = building.Hp;
                 building.Hp = Math.Max(0, building.Hp - attacker.Damage * (attacker.Role == Role.Siege ? 2 : 1));
+                if (building == Hall && attacker.Enemy && Wave == ReportedWave && Phase == Phase.Raid && WaveSevenReport != null)
+                    WaveSevenReport.HallHit(attacker, hpBefore - building.Hp, !building.Alive);
                 building.Hit = .18f;
                 if (!building.Alive)
                 {
@@ -1012,6 +1147,7 @@ namespace Qingxi
             u.Cargo = 0;
             u.FromFarm = false;
             Idle(u);
+            u.ReturnSquad = u.MarchSquad;
             Record(RoleName(u.Role) + "倒地，等待救援。");
         }
 
@@ -1019,6 +1155,8 @@ namespace Qingxi
         {
             LostUnits++;
             unit.Dead = true;
+            unit.MarchSquad = null;
+            unit.ReturnSquad = null;
             if (unit.Weapon != null) { unit.Weapon.Pos = WalkableGoal(unit.Pos); GroundEquipment.Add(unit.Weapon); }
             if (unit.Armor != null) { unit.Armor.Pos = WalkableGoal(Plus(unit.Pos, 17, 0)); GroundEquipment.Add(unit.Armor); }
             Record(RoleName(unit.Role) + "未能及时获救。");
@@ -1031,7 +1169,7 @@ namespace Qingxi
 
         bool Obstacle(PointF p)
         {
-            if (p.X > 85 && p.X < 275 && Water(p)) return true;
+            if (Field.Blocks(p)) return true;
             List<ObstacleCircle> list = nearby[Index(p)];
             if (list != null)
                 foreach (var circle in list) if (DistanceSquared(p, circle.Center) < circle.RadiusSquared) return true;
@@ -1115,6 +1253,18 @@ namespace Qingxi
             if (u.Route.Count > 0)
             {
                 PointF next = u.Route.Peek();
+                if (u.Route.Count > 1 && DistanceSquared(u.Pos, next) <= Cell * Cell)
+                {
+                    var waypoints = u.Route.GetEnumerator();
+                    waypoints.MoveNext();
+                    waypoints.MoveNext();
+                    PointF following = waypoints.Current;
+                    if (ClearSegment(u.Pos, following))
+                    {
+                        u.Route.Dequeue();
+                        next = following;
+                    }
+                }
                 if (Advance(u, next, dt)) u.Route.Dequeue();
             }
             return Distance(u.Pos, target) <= reach + .25f;

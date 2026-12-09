@@ -27,19 +27,19 @@ namespace Qingxi
         {
             get
             {
-                if (Kind == GearKind.Armor) return "卫士、弓手、医护兵 · 生命 +" + Power * 3 + " · 减伤 " + Tier;
+                if (Kind == GearKind.Armor) return "战斗兵种、医护兵 · 生命 +" + Power * 3 + " · 减伤 " + Tier;
                 if (Kind == GearKind.Kit) return "医护兵 · 治疗量 +" + Power;
-                return (Kind == GearKind.Blade ? "卫士 · 伤害 +" : "弓手 · 伤害 +") + Power + (Kind == GearKind.Bow ? " · 射程 +" + Power * 2 : "");
+                return (Kind == GearKind.Blade ? "刀盾兵、长矛兵 · 伤害 +" : "弓手、弩手 · 伤害 +") + Power + (Kind == GearKind.Bow ? " · 射程 +" + Power * 2 : "");
             }
         }
         public bool Fits(Unit unit)
         {
             switch (Kind)
             {
-                case GearKind.Blade: return unit.Role == Role.Guard;
-                case GearKind.Bow: return unit.Role == Role.Archer;
+                case GearKind.Blade: return unit.Role == Role.Guard || unit.Role == Role.Pikeman;
+                case GearKind.Bow: return unit.Role == Role.Archer || unit.Role == Role.Crossbowman;
                 case GearKind.Kit: return unit.Role == Role.Medic;
-                default: return unit.Role == Role.Guard || unit.Role == Role.Archer || unit.Role == Role.Medic;
+                default: return Battle.IsSoldier(unit.Role) || unit.Role == Role.Medic;
             }
         }
     }
@@ -59,7 +59,7 @@ namespace Qingxi
         public readonly List<ConstructionOrder> Construction = new List<ConstructionOrder>();
         public readonly List<Equipment> GroundEquipment = new List<Equipment>();
         public Era Age { get; private set; }
-        public int Chapter { get { return Math.Min(3, Cleared / 2); } }
+        public int Chapter { get { return StageIndex == 0 ? Math.Min(3, Cleared / 2) : Math.Min(1, Cleared / 2); } }
         public int Equipped { get; private set; }
 
         public static string EraName(Era era)
@@ -192,7 +192,8 @@ namespace Qingxi
             if (Defeated % 4 != 1 && enemy.Role != Role.Siege) return;
             GearKind kind = enemy.Role == Role.Siege || enemy.Role == Role.Brute ? GearKind.Armor : (GearKind)(((Defeated - 1) / 4) % 4);
             PointF pos = WalkableGoal(enemy.Pos);
-            int tier = Wave >= 7 ? 3 : Wave >= 4 ? 2 : 1;
+            int strength = Wave + StageIndex * 2;
+            int tier = strength >= 7 ? 3 : strength >= 4 ? 2 : 1;
             GroundEquipment.Add(new Equipment { Kind = kind, Pos = pos, Tier = tier });
             AddEffect(pos, pos, 1f, EffectKind.Text, "装备掉落");
         }
@@ -219,6 +220,52 @@ namespace Qingxi
             var item = unit.Target as Equipment;
             if (item == null || !GroundEquipment.Contains(item)) { Idle(unit); return; }
             if (!Approach(unit, item.Pos, 15, dt)) return;
+            Equip(unit, item);
+            Idle(unit);
+        }
+
+        bool LootAutomatically(Unit unit, float dt, bool roam)
+        {
+            if (GroundEquipment.Count == 0) { unit.LootTarget = null; return false; }
+            const float pickupRange = 19, searchRange = 96;
+            Equipment item = unit.LootTarget;
+            if (item != null && (!roam || !GroundEquipment.Contains(item) || !CanAutoEquip(unit, item))) unit.LootTarget = item = null;
+            if (item == null && Elapsed >= unit.NextLootCheck)
+            {
+                unit.NextLootCheck = Elapsed + .34f + unit.Id % 6 * .035f;
+                float best = roam ? searchRange * searchRange : pickupRange * pickupRange;
+                foreach (Equipment candidate in GroundEquipment)
+                {
+                    float distance = DistanceSquared(unit.Pos, candidate.Pos);
+                    if (distance > best || (roam && DistanceSquared(unit.Anchor, candidate.Pos) > searchRange * searchRange) ||
+                        !CanAutoEquip(unit, candidate) || !ClearSegment(unit.Pos, candidate.Pos)) continue;
+                    best = distance;
+                    item = candidate;
+                }
+            }
+            if (item == null) return false;
+            if (DistanceSquared(unit.Pos, item.Pos) <= pickupRange * pickupRange)
+            {
+                Equip(unit, item);
+                unit.LootTarget = null;
+                return false;
+            }
+            if (!roam) return false;
+            unit.LootTarget = item;
+            Approach(unit, item.Pos, pickupRange - 2, dt);
+            return unit.Moving;
+        }
+
+        bool CanAutoEquip(Unit unit, Equipment item)
+        {
+            Equipment current = item.Kind == GearKind.Armor ? unit.Armor : unit.Weapon;
+            return item.Fits(unit) && (current == null || item.Tier > current.Tier) &&
+                !Units.Exists(other => other != unit && other.Active &&
+                    (other.LootTarget == item || (other.Job == Job.Pickup && other.Target == item)));
+        }
+
+        void Equip(Unit unit, Equipment item)
+        {
             Equipment previous = item.Kind == GearKind.Armor ? unit.Armor : unit.Weapon;
             GroundEquipment.Remove(item);
             if (item.Kind == GearKind.Armor) unit.Armor = item;
@@ -233,7 +280,6 @@ namespace Qingxi
             Record(RoleName(unit.Role) + "装备了" + item.Name + "。");
             AddEffect(unit.Pos, unit.Pos, 1.15f, EffectKind.Text, item.Name);
             EventSound = "complete";
-            Idle(unit);
         }
     }
 }

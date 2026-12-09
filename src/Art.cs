@@ -92,6 +92,12 @@ namespace Qingxi
                 case "archer":
                     using (var pen = new Pen(c, 1.7f)) g.DrawArc(pen, 1, 3, 20, 18, -82, 165);
                     Line(g, c, 1.2f, 13, 3, 13, 21); Line(g, c, 1.3f, 2, 12, 22, 12); Poly(g, c, 23, 12, 18, 8, 18, 16); break;
+                case "pike":
+                    Line(g, c, 2.4f, 3, 21, 17, 7); Poly(g, c, 22, 2, 20, 10, 14, 5); break;
+                case "crossbow":
+                    Line(g, c, 2.5f, 12, 21, 12, 3);
+                    Line(g, c, 2, 3, 9, 12, 5); Line(g, c, 2, 12, 5, 21, 9);
+                    Line(g, c, 1.2f, 3, 9, 12, 14); Line(g, c, 1.2f, 12, 14, 21, 9); break;
                 case "worker":
                     Oval(g, c, 8, 6, 8, 8); Poly(g, c, 4, 22, 5, 17, 9, 14, 15, 14, 19, 17, 20, 22); Poly(g, c, 12, 2, 23, 7, 1, 7); break;
                 case "pause": Rect(g, c, 7, 5, 3.4f, 14); Rect(g, c, 14, 5, 3.4f, 14); break;
@@ -102,18 +108,29 @@ namespace Qingxi
                 case "swords": Line(g, c, 2, 5, 4, 20, 20); Line(g, c, 2, 19, 4, 4, 20); Line(g, c, 2, 13, 19, 20, 12); Line(g, c, 2, 4, 12, 11, 19); break;
                 case "check": Line(g, c, 2.5f, 5, 13, 10, 17); Line(g, c, 2.5f, 10, 17, 20, 7); break;
                 case "flag": Line(g, c, 1.7f, 6, 3, 6, 22); Poly(g, c, 7, 4, 21, 5, 17, 10, 21, 15, 7, 14); break;
+                case "lock":
+                    using (var pen = new Pen(c, 1.8f)) g.DrawArc(pen, 7, 3, 10, 12, 180, 180);
+                    Line(g, c, 1.8f, 7, 9, 7, 12); Line(g, c, 1.8f, 17, 9, 17, 12);
+                    Rect(g, c, 4, 11, 16, 10); Rect(g, Ink, 11, 14, 2, 4); break;
+                case "warehouse":
+                    Poly(g, c, 2, 9, 12, 3, 22, 9); Rect(g, c, 4, 10, 16, 11);
+                    Rect(g, Ink, 7, 12, 10, 9); Line(g, c, 1.5f, 7, 15, 17, 15); Line(g, c, 1.5f, 7, 18, 17, 18); break;
+                case "house":
+                    Poly(g, c, 2, 11, 12, 3, 22, 11, 19, 11, 19, 21, 5, 21, 5, 11);
+                    Rect(g, Ink, 10, 13, 4, 8); break;
             }
             g.Restore(s);
         }
 
-        public static Bitmap Terrain()
+        public static Bitmap Terrain(Battlefield field)
         {
             var bitmap = new Bitmap(Battle.Width, Battle.Height, PixelFormat.Format32bppPArgb);
             using (Graphics g = Graphics.FromImage(bitmap))
             {
                 Setup(g);
                 var r = new Random(285);
-                Gradient(g, C(0x354b3a), C(0x586449), 0, 0, Battle.Width, Battle.Height, 72);
+                Color soil = field.HasRiver ? C(0x354b3a) : C(0x4a463f);
+                Gradient(g, soil, field.HasRiver ? C(0x586449) : C(0x66604a), 0, 0, Battle.Width, Battle.Height, 72);
                 for (int i = 0; i < 200; i++)
                 {
                     float x = r.Next(-100, Battle.Width), y = r.Next(-30, Battle.Height), w = r.Next(65, 240);
@@ -141,16 +158,22 @@ namespace Qingxi
                     if (i % 5 == 0) Line(g, c, 1, x, y, x + w * .45f, y - w);
                     else Oval(g, c, x, y, w, w * .3f + 1);
                 }
-                DrawRiver(g, r);
+                if (!field.Classic)
+                {
+                    DrawOutpostTerrain(g, r, field);
+                    return bitmap;
+                }
+                DrawRiver(g, r, field);
                 float[][] roads = {
-                    new float[] { 232,174, 318,192, 383,222, 469,310, 550,308, 663,299, 756,306, 841,291, 966,265, 1095,253, 1228,264, Battle.Width + 10,254 },
+                    new float[] { 232,174, 318,192, 383,222, 469,310, 550,308, 663,299, 756,306, 841,291, 966,265, 1095,253, 1228,264, 1401,251, 1520,259, Battle.Width + 10,254 },
                     new float[] { 550,-15, 549,53, 560,129, 562,206, 549,268, 550,309 },
-                    new float[] { 526,310, 554,356, 617,386, 708,404, 805,477, 905,509, 1009,533, 1100,551, 1190,601, 1267,661, Battle.Width + 10,704 },
+                    new float[] { 526,310, 554,356, 617,386, 708,404, 805,477, 905,509, 1009,533, 1100,551, 1190,601, 1267,661, 1394,706, 1510,770, Battle.Width + 10, Battle.Entrances[2].Y + 4 },
                     new float[] { 133,484, 263,486, 363,469, 437,419, 460,372, 471,311 },
                     new float[] { 471,311, 452,265, 435,197, 406,154, 393,74, 404,-13 },
                     new float[] { 548,354, 542,432, 554,513, 583,596, 614,674, 655,726, 758,766, 882,748, 970,707, 1093,686, 1267,661 },
                     new float[] { -10, 332, 63,297, 106,252, 128,180, 174,176 },
-                    new float[] { -10, 762, 92,737, 202,720, 322,718, 418,703, 530,724, 655,726 }
+                    new float[] { -10, 762, 92,737, 202,720, 322,718, 418,703, 530,724, 655,726 },
+                    new float[] { 655,726, 720,795, 846,852, 995,860, 1124,837, 1270,792, 1345,742, 1394,706 }
                 };
                 for (int i = 0; i < roads.Length; i++)
                 {
@@ -172,9 +195,7 @@ namespace Qingxi
                         }
                     }
                 }
-                DrawBridge(g, 176);
-                DrawBridge(g, 484);
-                DrawBridge(g, 720);
+                foreach (int y in field.Bridges) DrawBridge(g, y, field);
                 for (int j = 0; j < 7; j++)
                 {
                     float y = 75 + 124 * j;
@@ -200,7 +221,43 @@ namespace Qingxi
             return bitmap;
         }
 
-        static void DrawRiver(Graphics g, Random random)
+        static void DrawOutpostTerrain(Graphics g, Random random, Battlefield field)
+        {
+            if (field.HasRiver) DrawRiver(g, random, field);
+            for (int i = 0; i < field.Passes.Length; i++)
+            {
+                PointF pass = field.Passes[i];
+                PointF[] path = { field.Hall, Battle.Plus(pass, -275, i == 0 ? 50 : -46), Battle.Plus(pass, -96, 0),
+                    pass, Battle.Plus(pass, 126, 0), Battle.Plus(pass, 317, i == 0 ? -25 : 34), field.Entrances[i] };
+                Curve(g, C(0x59553e), 46, path);
+                Curve(g, C(0x938365), 32, path);
+                Curve(g, A(100, C(0xc7a878)), 13, path);
+            }
+            foreach (int y in field.Bridges) DrawBridge(g, y, field);
+            foreach (RectangleF ridge in field.Ridges)
+            {
+                Rect(g, C(0x393b36), ridge.X, ridge.Y, ridge.Width, ridge.Height);
+                Line(g, C(0x85806b), 4, ridge.Left, ridge.Bottom, ridge.Right, ridge.Bottom);
+                Line(g, C(0x777369), 4, ridge.Left, ridge.Top, ridge.Left, ridge.Bottom);
+                for (int row = 0; row * 44 < ridge.Height; row++)
+                    for (int col = 0; col * 49 < ridge.Width; col++)
+                    {
+                        float x = ridge.X + col * 49 + row % 2 * 19 + random.Next(3, 27);
+                        float y = ridge.Y + row * 44 + random.Next(12, 42);
+                        if (x > ridge.Right - 8 || y > ridge.Bottom - 6) continue;
+                        Rock(g, x, y, random.Next(85, 220) / 100f);
+                    }
+            }
+            for (int i = 0; i < 95; i++)
+            {
+                var p = new PointF(random.Next(Battle.Width), i < 50 ? random.Next(10, 81) : random.Next(Battle.Height - 76, Battle.Height));
+                if (!field.Blocks(p)) Tree(g, p.X, p.Y, random.Next(50, 101) / 100f, true, i % 3);
+            }
+            Gradient(g, A(64, Ink), A(0, Ink), 0, 0, Battle.Width, 108, 90);
+            Gradient(g, A(0, Ink), A(64, Ink), 0, Battle.Height - 84, Battle.Width, 84, 90);
+        }
+
+        static void DrawRiver(Graphics g, Random random, Battlefield field)
         {
             for (int band = 0; band < 5; band++)
             {
@@ -210,10 +267,10 @@ namespace Qingxi
                 {
                     float y = i * 20;
                     float w = 58 - band * 5;
-                    xy[2 * i] = Battle.RiverX(y) - w - (float)Math.Sin(y / 24) * 5;
+                    xy[2 * i] = field.RiverCenter(y) - w - (float)Math.Sin(y / 24) * 5;
                     xy[2 * i + 1] = y;
                     int right = samples * 2 - 1 - i;
-                    xy[2 * right] = Battle.RiverX(y) + w + (float)Math.Sin(y / 32) * 5;
+                    xy[2 * right] = field.RiverCenter(y) + w + (float)Math.Sin(y / 32) * 5;
                     xy[2 * right + 1] = y;
                 }
                 int[] colors = { 0x65745a, 0x567263, 0x406d69, 0x346060, 0x2c5358 };
@@ -221,16 +278,18 @@ namespace Qingxi
             }
             for (int i = 0; i < 430; i++)
             {
-                float y = random.Next(Battle.Height), offset = random.Next(-52, 54), x = Battle.RiverX(y) + offset;
+                float y = random.Next(Battle.Height), offset = random.Next(-52, 54), x = field.RiverCenter(y) + offset;
                 Color c = A(random.Next(20, 86), Math.Abs(offset) > 39 ? C(0xb0c1a2) : i % 3 == 0 ? C(0x9fc3b4) : C(0x75a399));
                 float l = random.Next(3, 21);
                 Line(g, c, 1, x - l / 2, y, x + l / 2, y - 1);
             }
         }
 
-        static void DrawBridge(Graphics g, int y)
+        static void DrawBridge(Graphics g, int y, Battlefield field)
         {
-            float x = Battle.RiverX(y) - 63;
+            var state = g.Save();
+            if (!field.Classic) { g.TranslateTransform(0, y); g.ScaleTransform(1, 1.62f); g.TranslateTransform(0, -y); }
+            float x = field.RiverCenter(y) - 63;
             Rect(g, A(104, Ink), x + 2, y - 14, 128, 36);
             Rect(g, C(0x534a38), x, y - 17, 126, 32);
             for (int i = 0; i < 20; i++)
@@ -247,6 +306,7 @@ namespace Qingxi
                 Rect(g, C(0x534335), p - 2, y + s * 15 - 6, 5, 11);
                 Rect(g, C(0xa98c61), p - 2, y + s * 15 - 6, 5, 3);
             }
+            g.Restore(state);
         }
 
         static void Tree(Graphics g, float x, float y, float size, bool pine, int variation)
@@ -378,6 +438,20 @@ namespace Qingxi
                 case BuildingType.Grove: Grove(g, b.Crop); break;
                 case BuildingType.Quarry: Quarry(g); break;
                 case BuildingType.Pulse: PulseTower(g); break;
+                case BuildingType.Warehouse:
+                    House(g, .85f, C(0x636f5d), C(0xefc18b));
+                    for (int i = 0; i < 3; i++)
+                    {
+                        Rect(g, C(0x96704c), 5 + i * 9, -2 - i % 2 * 7, 10, 9);
+                        Line(g, C(0xe4ba7b), 1, 6 + i * 9, -i % 2 * 7, 12 + i * 9, 4 - i % 2 * 7);
+                    }
+                    break;
+                case BuildingType.House:
+                    House(g, .71f, C(0x906657), C(0xf4d29b));
+                    Rect(g, C(0xb2885d), -27, 1, 17, 7);
+                    Line(g, C(0x624939), 2, -26, 8, -26, 13);
+                    Line(g, C(0x624939), 2, -11, 8, -11, 13);
+                    break;
             }
             g.Restore(s);
         }
@@ -548,6 +622,8 @@ namespace Qingxi
             }
             Color dark = u.Enemy ? C(0x593b36) : u.Role == Role.Worker ? C(0x76664a) : C(0x27554f);
             Color cloth = u.Enemy ? C(0xb0604e) : u.Role == Role.Worker ? C(0xccad6d) : u.Role == Role.Medic ? C(0xd2e4bc) : u.Role == Role.Archer ? C(0x79bda3) : C(0x63aaa0);
+            if (u.Role == Role.Pikeman) cloth = C(0xc4ad75);
+            if (u.Role == Role.Crossbowman) cloth = C(0x91afd2);
             if (!u.Enemy && u.EquipmentEra > 0)
                 cloth = Blend(cloth, u.EquipmentEra == 1 ? C(0xccbb76) : u.EquipmentEra == 2 ? C(0x9eb3dc) : C(0x94eaff), .55f);
             if (u.Down)
@@ -583,6 +659,13 @@ namespace Qingxi
                     Line(g, weapon, 2.2f, 8, -16, 23, -15);
                     Line(g, weapon, 1.3f, 13, -20, 14, -10);
                 }
+                else if (u.Role == Role.Crossbowman)
+                {
+                    Line(g, C(0x7d563b), 3.5f, 5, -14, 20, -14);
+                    Line(g, C(0xe1bc7d), 1.7f, 14, -22, 22, -14);
+                    Line(g, C(0xe1bc7d), 1.7f, 22, -14, 14, -7);
+                    Line(g, C(0xe4cf9c), 1, 14, -21, 14, -7);
+                }
                 else
                 {
                     using (var p = new Pen(C(0xe1bc7d), 1.6f)) g.DrawArc(p, 3, -23, 15, 19, -77, 154);
@@ -594,6 +677,13 @@ namespace Qingxi
                 Rect(g, C(0x35564b), 5, -18, 10, 10);
                 Rect(g, C(0xa7e6c9), 9, -17, 2, 8);
                 Rect(g, C(0xa7e6c9), 6, -14, 8, 2);
+            }
+            else if (u.Role == Role.Pikeman)
+            {
+                float tipY = -26 + u.Swing * 35;
+                Color tip = u.EquipmentEra == (int)Era.Future ? C(0x9fedff) : Paper;
+                Line(g, C(0x99794d), 2.3f, -12, -5, 20, tipY + 3);
+                Poly(g, tip, 27, tipY - 3, 22, tipY + 7, 17, tipY + 1);
             }
             else if (u.Role != Role.Worker)
             {
